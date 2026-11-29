@@ -27,10 +27,22 @@ build/                              Arbeitsdateien
 ```
 
 Alle Varianten benutzen **dasselbe Wine-Prefix**
-`~/.local/share/anno1404/prefix` (änderbar über `ANNO1404_PREFIX`). Darin
-liegen Aktivierung, Profile, Spielstände und Einstellungen. Die Spieldaten
-selbst sind schreibgeschützt und werden bei jedem Start per Symlink ins
-Prefix eingehängt.
+`~/.local/share/anno1404/prefix` (änderbar über `ANNO1404_PREFIX`). Die
+Spieldaten selbst sind schreibgeschützt und werden bei jedem Start per
+Symlink ins Prefix eingehängt.
+
+Wo die veränderlichen Dateien liegen:
+
+| Was | Ort |
+|---|---|
+| Spielstände | `~/Documents/ANNO 1404 Venedig/Savegames/` (Wine verlinkt „Dokumente“ auf das echte `~/Documents`) |
+| Screenshots | `~/Documents/Anno 1404/Screenshots/` (sobald welche gemacht werden) |
+| Spielerprofile, Erfolge | `<prefix>/drive_c/users/$USER/AppData/Roaming/Ubisoft/Anno1404/Profiles/` |
+| Grafik-/Spieleinstellungen, Shader-Cache | `<prefix>/drive_c/users/$USER/AppData/Roaming/Ubisoft/Anno1404Addon/Config/` |
+| Aktivierung | `<prefix>/drive_c/ProgramData/Solidshield/` |
+| Registry (u. a. gewähltes Profil) | `<prefix>/user.reg`, `<prefix>/system.reg` |
+
+Die Spielstände überleben damit auch ein Löschen des Prefix.
 
 ## Bauen
 
