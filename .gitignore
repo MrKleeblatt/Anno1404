@@ -1,0 +1,7 @@
+# Proprietäre bzw. große Daten – niemals einchecken
+/iso/
+/build/
+/result*
+*.AppImage
+*.deb
+*.tar.gz

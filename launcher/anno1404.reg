@@ -1,0 +1,21 @@
+Windows Registry Editor Version 5.00
+
+; ANNO 1404 – Königsedition: Einträge des Original-Setups (32-Bit-Ansicht).
+; Wird beim Bauen nach UTF-16LE (mit BOM, CRLF) umgewandelt und beim ersten
+; Start eines neuen Prefix importiert.
+
+[HKEY_LOCAL_MACHINE\Software\Wow6432Node\Ubisoft\Anno 1404]
+"Language"="GER"
+"Version"="1.2"
+
+[HKEY_LOCAL_MACHINE\Software\Wow6432Node\Ubisoft\Anno 1404\GameUpdate]
+"execPath"="C:\\Program Files (x86)\\Ubisoft\\Related Designs\\ANNO 1404 - Königsedition\\Anno4.exe"
+"info"="e2648a7c39a848fc8933395e5bef2258"
+"installdir"="C:\\Program Files (x86)\\Ubisoft\\Related Designs\\ANNO 1404 - Königsedition"
+"Language"="De"
+
+[HKEY_LOCAL_MACHINE\Software\Wow6432Node\Ubisoft\Anno 1404 Addon\GameUpdate]
+"ExecPath"="C:\\Program Files (x86)\\Ubisoft\\Related Designs\\ANNO 1404 - Königsedition\\Addon.exe"
+"Info"="9346595deb3b49c79fd24576ef20761b"
+"InstallDir"="C:\\Program Files (x86)\\Ubisoft\\Related Designs\\ANNO 1404 - Königsedition"
+"Language"="De"

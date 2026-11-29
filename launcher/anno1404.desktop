@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=ANNO 1404 – Königsedition
+GenericName=Aufbaustrategie
+Comment=ANNO 1404 mit Venedig-Addon (Wine)
+Exec=anno1404
+Icon=anno1404
+Terminal=false
+Categories=Game;StrategyGame;
+StartupWMClass=addon.exe
+Actions=original;winecfg;
+
+[Desktop Action original]
+Name=ANNO 1404 ohne Venedig
+Exec=anno1404 original
+
+[Desktop Action winecfg]
+Name=Wine-Einstellungen
+Exec=anno1404 winecfg
