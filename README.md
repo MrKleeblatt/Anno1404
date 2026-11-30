@@ -19,8 +19,25 @@ nix build .#anno1404 -o result-nix
 | Format | Für | Start |
 |---|---|---|
 | AppImage (ca. 130 MB) | übliche x86_64-Distributionen (FUSE, X11, OpenGL) | `./ANNO_1404_….AppImage` – legt beim ersten Start einen Startmenü-Eintrag an |
-| .deb (ca. 100 MB) | Debian 12/13, Ubuntu (keine i386-Multiarch) | `sudo apt install ./anno1404-koenigsedition_….deb`, dann Startmenü oder `anno1404` |
+| .deb (ca. 70 MB) | Debian 12/13, Ubuntu (keine i386-Multiarch) | über das [APT-Repository](#apt-repository) oder `sudo apt install ./anno1404-koenigsedition_….deb`, dann Startmenü oder `anno1404` |
 | Nix | NixOS | `nix run .` oder `nix profile install .#anno1404` |
+
+### APT-Repository
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://mrkleeblatt.github.io/Anno1404/anno1404.gpg \
+  | sudo tee /etc/apt/keyrings/anno1404.gpg >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/anno1404.gpg] https://mrkleeblatt.github.io/Anno1404 stable main" \
+  | sudo tee /etc/apt/sources.list.d/anno1404.list
+sudo apt update
+sudo apt install anno1404
+```
+
+Updates kommen danach mit `apt upgrade`. Den Fingerabdruck des Schlüssels
+zeigt die Seite des Repositorys an.
+
+### NixOS
 
 In einer NixOS-Flake-Konfiguration:
 
@@ -139,6 +156,42 @@ Relativ zum Prefix:
 | Profile, Erfolge | `drive_c/users/<Benutzer>/AppData/Roaming/Ubisoft/Anno1404/Profiles` |
 | Spieleinstellungen | `drive_c/users/<Benutzer>/AppData/Roaming/Ubisoft/Anno1404Addon/Config` |
 | DXVK-Logs | `dxvk-logs` |
+
+## Releases und APT-Repository
+
+Ein Tag `v*` startet `.github/workflows/release.yml`: AppImage, .deb und
+Flake-Archiv kommen an das GitHub-Release, und `ci/build-apt-repo.sh` baut
+daraus ein signiertes APT-Repository auf GitHub Pages.
+
+Einmalige Einrichtung:
+
+1. Eigenen Signierschlüssel nur für dieses Repository erzeugen (ohne
+   Passphrase; geschützt wird er als GitHub-Secret):
+
+   ```sh
+   gpg --batch --passphrase '' --quick-gen-key \
+     "Anno1404 APT <66536608+MrKleeblatt@users.noreply.github.com>" ed25519 sign never
+   gpg --armor --export-secret-keys "Anno1404 APT" > apt-signing-key.asc
+   ```
+
+2. Inhalt von `apt-signing-key.asc` als Secret `APT_SIGNING_KEY` hinterlegen
+   (Settings → Secrets and variables → Actions), danach die Datei löschen
+   bzw. sicher verwahren.
+3. Settings → Pages → Source: „GitHub Actions“.
+4. Settings → Environments → `github-pages` → Deployment branches and tags:
+   Regel für Tags `v*` hinzufügen (sonst darf ein Tag nicht veröffentlichen).
+
+Ohne das Secret entsteht nur das Release, das APT-Repository wird übersprungen.
+
+## Lizenzen
+
+Starter und Paketbeschreibungen: MIT. Die Pakete enthalten Wine (LGPL 2.1+,
+Quellen: [WineHQ](https://gitlab.winehq.org/wine/wine),
+Builds: [Kron4ek/Wine-Builds](https://github.com/Kron4ek/Wine-Builds)),
+DXVK (zlib, [doitsujin/dxvk](https://github.com/doitsujin/dxvk)) und im
+AppImage icoutils (GPL 3, [nongnu.org/icoutils](https://www.nongnu.org/icoutils/))
+samt glibc, libpng und zlib. ANNO 1404 selbst gehört Ubisoft und ist nicht
+enthalten.
 
 ## Antwortdatei neu aufzeichnen
 

@@ -71,7 +71,7 @@ stdenvNoCC.mkDerivation {
   dontFixup = true;
 
   meta = {
-    description = "ANNO 1404 – Königsedition als AppImage (private Paketierung)";
+    description = "ANNO 1404 – Königsedition als AppImage (ohne Spieldaten)";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
   };

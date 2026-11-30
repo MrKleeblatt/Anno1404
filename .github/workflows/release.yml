@@ -1,5 +1,8 @@
-# Erstellt beim Pushen eines Tags (z. B. v1.3) ein GitHub-Release mit
-# AppImage, Debian-Paket und dem Flake als Archiv.
+# Beim Pushen eines Tags (z. B. v1.5):
+#   1. AppImage, Debian-Paket und Flake-Archiv bauen
+#   2. GitHub-Release mit diesen Dateien und SHA256SUMS erstellen
+#   3. signiertes APT-Repository bauen und auf GitHub Pages veröffentlichen
+#      (nur, wenn das Secret APT_SIGNING_KEY gesetzt ist)
 #
 # Die Pakete enthalten keine Spieldaten: Beim ersten Start wird die eigene
 # DVD (oder ein .iso-Abbild davon) eingelesen.
@@ -10,7 +13,13 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: write   # Release anlegen
+  pages: write      # APT-Repository auf GitHub Pages
+  id-token: write   # dto.
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -48,3 +57,61 @@ jobs:
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md \
             dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+          retention-days: 1
+
+  # Signiertes APT-Repository auf GitHub Pages (nur mit Secret APT_SIGNING_KEY)
+  apt:
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Signierschlüssel prüfen
+        id: key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          if [ -z "$APT_SIGNING_KEY" ]; then
+            echo "::notice::Secret APT_SIGNING_KEY fehlt – APT-Repository wird übersprungen."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          echo "id=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr/{print $10; exit}')" >> "$GITHUB_OUTPUT"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/configure-pages@v5
+        id: pages
+        if: steps.key.outputs.enabled == 'true'
+
+      - uses: actions/download-artifact@v4
+        if: steps.key.outputs.enabled == 'true'
+        with:
+          name: deb
+          path: dist
+
+      - name: APT-Repository bauen
+        if: steps.key.outputs.enabled == 'true'
+        env:
+          APT_KEY_ID: ${{ steps.key.outputs.id }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          sudo apt-get install -y -qq apt-utils
+          ci/build-apt-repo.sh site "$BASE_URL" dist/*.deb
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.key.outputs.enabled == 'true'
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4
+        id: deploy
+        if: steps.key.outputs.enabled == 'true'

@@ -34,7 +34,7 @@ stdenvNoCC.mkDerivation {
   '';
 
   meta = {
-    description = "ANNO 1404 – Königsedition (Wine, private Paketierung)";
+    description = "ANNO 1404 – Königsedition unter Wine (ohne Spieldaten)";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
     mainProgram = "anno1404";

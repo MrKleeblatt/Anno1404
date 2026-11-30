@@ -1,10 +1,10 @@
 # Debian-Paket (amd64) mit portablem Wine unter /opt/anno1404. Enthält keine
 # Spieldaten; die DVD wird beim ersten Start eingelesen.
-{ lib, stdenvNoCC, writeText, gnutar, zstd, xz
+{ lib, stdenvNoCC, writeText, gnutar, xz
 , common, portableWine, dxvk, version }:
 
 let
-  debVersion = "${version}-2";
+  debVersion = "${version}-3";
   depends = lib.concatStringsSep ", " [
     "bash" "diffutils" "findutils" "util-linux" "icoutils" "hicolor-icon-theme"
     "libc6 (>= 2.31)"
@@ -24,6 +24,7 @@ let
   control = writeText "control" ''
     Package: anno1404-koenigsedition
     Version: ${debVersion}
+    Provides: anno1404
     Architecture: amd64
     Maintainer: Lokaler Build <root@localhost>
     Installed-Size: @INSTALLED@
@@ -31,7 +32,7 @@ let
     Recommends: ${recommends}
     Section: non-free/games
     Priority: optional
-    Description: ANNO 1404 - Königsedition (Wine, private Paketierung)
+    Description: ANNO 1404 - Königsedition unter Wine (ohne Spieldaten)
      ANNO 1404 inklusive Venedig-Addon, lauffähig über ein mitgeliefertes
      portables Wine 11.0 (wow64, keine i386-Multiarch nötig). Auf
      Grafikkarten mit guter Vulkan-Unterstützung wird automatisch DXVK genutzt.
@@ -41,7 +42,7 @@ let
   '';
 
   readme = writeText "README.Debian" ''
-    ANNO 1404 – Königsedition (private Paketierung, nicht weitergeben)
+    ANNO 1404 – Königsedition unter Wine (enthält keine Spieldaten)
 
     Start: "anno1404" oder über das Startmenü. Beim ersten Start wird
     die DVD bzw. ein .iso-Abbild eingelesen und ein Wine-Prefix angelegt;
@@ -52,7 +53,7 @@ in
 stdenvNoCC.mkDerivation {
   name = "anno1404-koenigsedition_${debVersion}_amd64.deb";
   dontUnpack = true;
-  nativeBuildInputs = [ gnutar zstd xz ];
+  nativeBuildInputs = [ gnutar xz ];
 
   buildPhase = ''
     runHook preBuild
@@ -96,14 +97,14 @@ stdenvNoCC.mkDerivation {
     } > $out
 
     hdr_off=$(stat -c %s $out)
-    arhdr data.tar.zst 0 >> $out
+    arhdr data.tar.xz 0 >> $out
     tar --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 \
         --sort=name --mode=u+w,go-w,a+rX --hard-dereference \
         -cf - -C root . \
-      | zstd -T"$NIX_BUILD_CORES" -10 -q -c >> $out
+      | xz -T"$NIX_BUILD_CORES" -9e -c >> $out
     end=$(stat -c %s $out)
     dsize=$(( end - hdr_off - 60 ))
-    arhdr data.tar.zst "$dsize" | dd of=$out bs=1 seek="$hdr_off" conv=notrunc status=none
+    arhdr data.tar.xz "$dsize" | dd of=$out bs=1 seek="$hdr_off" conv=notrunc status=none
     pad "$dsize" >> $out
 
     runHook postInstall
@@ -112,7 +113,7 @@ stdenvNoCC.mkDerivation {
   dontFixup = true;
 
   meta = {
-    description = "ANNO 1404 – Königsedition als Debian-Paket (private Paketierung)";
+    description = "ANNO 1404 – Königsedition als Debian-Paket (ohne Spieldaten)";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
   };

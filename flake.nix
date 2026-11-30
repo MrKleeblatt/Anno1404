@@ -32,6 +32,17 @@
         default = anno1404;
       };
 
+      # Werkzeuge für Entwicklung und Releases: nix develop
+      devShells.${system}.default = pkgs.mkShell {
+        packages = with pkgs; [
+          gh          # Repo, Secrets, Pages, Releases
+          gnupg       # Signierschlüssel des APT-Repositorys
+          actionlint  # prüft .github/workflows
+          shellcheck  # prüft launcher/ und ci/
+          dpkg        # .deb untersuchen
+        ];
+      };
+
       apps.${system}.default = {
         type = "app";
         program = "${self.packages.${system}.anno1404}/bin/anno1404";
