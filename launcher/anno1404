@@ -22,21 +22,161 @@ self=$(readlink -f "${BASH_SOURCE[0]}")
 root=$(dirname "$(dirname "$self")")
 
 data=${ANNO1404_DATA:-$root/share/anno1404}
-winebin=${ANNO1404_WINE_BIN:-$root/lib/anno1404/wine/bin}
+
+# --- Einstellungen: ~/.config/anno1404/config.toml ------------------------------
+# Flaches TOML: schlüssel = "wert" bzw. true/false/Zahl, Kommentare mit #,
+# Abschnitt [env] für zusätzliche Umgebungsvariablen. Umgebungsvariablen
+# (ANNO1404_…) haben Vorrang vor der Datei, die Datei vor den Standardwerten.
+# Relative Pfade in der Datei gelten relativ zum Home-Verzeichnis.
+confdir=${XDG_CONFIG_HOME:-$HOME/.config}/anno1404
+conffile=${ANNO1404_CONFIG:-$confdir/config.toml}
+declare -A CFG=() CFGENV=()
+
+warn() { echo "anno1404: $*" >&2; }
+
+toml_value() { # roher Wert → Wert in $tv; Rückgabe 1 bei Syntaxfehler
+  local v=$1
+  if [[ $v =~ ^\"((\\.|[^\\\"])*)\"[[:space:]]*(#.*)?$ ]]; then
+    tv=${BASH_REMATCH[1]}
+    tv=${tv//\\\\/$'\x01'}; tv=${tv//\\\"/\"}; tv=${tv//\\n/$'\n'}; tv=${tv//\\t/$'\t'}; tv=${tv//$'\x01'/\\}
+  elif [[ $v =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then tv=${BASH_REMATCH[1]}
+  elif [[ $v =~ ^(true|false|[+-]?[0-9]+)[[:space:]]*(#.*)?$ ]]; then tv=${BASH_REMATCH[1]}
+  else return 1; fi
+}
+
+conf_load() {
+  CFG=(); CFGENV=()
+  [[ -r $conffile ]] || return 0
+  local line sect="" n=0 tv key
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n+1)); line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $line =~ ^[[:space:]]*\[([A-Za-z0-9_.-]+)\][[:space:]]*(#.*)?$ ]]; then sect=${BASH_REMATCH[1]}; continue; fi
+    key=""
+    [[ $line =~ ^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*(.*)$ ]] && key=${BASH_REMATCH[1]}
+    if [[ -n $key ]] && toml_value "${BASH_REMATCH[2]}"; then # toml_value überschreibt BASH_REMATCH
+      case $sect in
+        "")  CFG[$key]=$tv ;;
+        env) CFGENV[$key]=$tv ;;
+        *)   warn "$conffile:$n: unbekannter Abschnitt [$sect]" ;;
+      esac
+    else
+      warn "$conffile:$n: nicht verstanden: $line"
+    fi
+  done < "$conffile"
+}
+
+conf_get() { printf '%s\n' "${CFG[$1]:-}"; }
+
+conf_template() {
+  cat <<'TOML'
+# Einstellungen für ANNO 1404 – Königsedition (anno1404-Starter)
+# Format: TOML. Auskommentierte Zeilen zeigen die Standardwerte.
+# Umgebungsvariablen (in Klammern) haben Vorrang vor dieser Datei.
+# Relative Pfade gelten relativ zum Home-Verzeichnis.
+
+# Direct3D-Renderer: "auto", "dxvk" (Vulkan) oder "wined3d" (OpenGL)  (ANNO1404_DXVK)
+# renderer = "auto"
+
+# Ordner, den das Spiel als "Dokumente" sieht (Spielstände, Screenshots)  (ANNO1404_SAVEDIR)
+# savedir = "Documents"
+
+# Startmenü-Eintrag des AppImage: "auto" oder "off"
+# desktop = "auto"
+
+# Wine-Prefix mit Aktivierung, Profilen, Einstellungen  (ANNO1404_PREFIX)
+# prefix = ".local/share/anno1404/prefix"
+
+# Eingelesene Spieldaten (game/, redist/, icons/)  (ANNO1404_GAMEDATA)
+# gamedata = ".local/share/anno1404"
+
+# Anderes Wine verwenden: Ordner mit wine/wineserver oder Pfad zu wine  (ANNO1404_WINE_BIN)
+# wine = ".local/share/lutris/runners/wine/wine-ge-8-26-x86_64/bin"
+
+# Zusätzliche DLL-Overrides, z. B. "dinput8=n,b"
+# dll_overrides = ""
+
+# Zusätzliche Umgebungsvariablen für Wine und das Spiel
+[env]
+# DXVK_HUD = "fps"
+# WINEDEBUG = "-all"
+TOML
+}
+
+toml_quote() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+
+conf_set() { # SCHLÜSSEL [WERT] – setzt bzw. entfernt einen Schlüssel der obersten Ebene
+  local key=$1 has=$# val=${2:-} line sect="" done=0 tmp
+  mkdir -p "$(dirname "$conffile")"
+  [[ -f $conffile ]] || conf_template > "$conffile"
+  tmp=$(mktemp "$conffile.XXXXXX")
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^[[:space:]]*\[ ]]; then
+      if [[ -z $sect && $done == 0 && $has -ge 2 ]]; then printf '%s = %s\n\n' "$key" "$(toml_quote "$val")"; done=1; fi
+      sect=x
+    elif [[ -z $sect && $line =~ ^[[:space:]]*$key[[:space:]]*= ]]; then
+      if [[ $has -ge 2 && $done == 0 ]]; then printf '%s = %s\n' "$key" "$(toml_quote "$val")"; done=1; fi
+      continue
+    fi
+    printf '%s\n' "$line"
+  done < "$conffile" > "$tmp"
+  [[ $done == 1 || $has -lt 2 ]] || printf '%s = %s\n' "$key" "$(toml_quote "$val")" >> "$tmp"
+  mv "$tmp" "$conffile"
+  conf_load
+}
+
+# Alte Konfiguration (schlüssel=wert) einmalig übernehmen
+if [[ ! -e $conffile && -f $confdir/config && -z ${ANNO1404_CONFIG:-} ]]; then
+  while IFS='=' read -r k v; do [[ -n $k ]] && conf_set "$k" "$v"; done < "$confdir/config"
+  mv "$confdir/config" "$confdir/config.alt"
+  warn "Einstellungen nach $conffile übernommen (alte Datei: config.alt)"
+fi
+conf_load
+
+expand_home() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+
+# Wirksamer Wert: Umgebungsvariable > Konfiguration > Standard.
+# Setzt $optv (Wert) und $opt_src (Herkunft); keine Kommandosubstitution nötig.
+opt() { # ENVVAR SCHLÜSSEL STANDARD
+  local e=$1 k=$2
+  if [[ -n ${!e:-} ]]; then opt_src="Umgebung ($e)"; optv=${!e}
+  elif [[ -n ${CFG[$k]:-} ]]; then opt_src="Konfiguration"; optv=${CFG[$k]}
+  else opt_src="Standard"; optv=$3; fi
+}
+
+# Pfad-Einstellung: aus der Umgebung relativ zum aktuellen Verzeichnis, aus der
+# Datei relativ zum Home-Verzeichnis; immer absolut zurückgeben.
+opt_path() { # ENVVAR SCHLÜSSEL STANDARD
+  local e=$1 k=$2 v
+  if [[ -n ${!e:-} ]]; then v=$(expand_home "${!e}")
+  elif [[ -n ${CFG[$k]:-} ]]; then v=$(expand_home "${CFG[$k]}"); [[ $v == /* ]] || v=$HOME/$v
+  else v=$3; fi
+  readlink -m "$v"
+}
+
+# [env] aus der Konfiguration (nur, was nicht schon in der Umgebung steht)
+for k in "${!CFGENV[@]}"; do
+  [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { warn "[env]: ungültiger Name $k"; continue; }
+  [[ -n ${!k+x} ]] || export "$k=${CFGENV[$k]}"
+done
+
+winebin=$(opt_path ANNO1404_WINE_BIN wine "$root/lib/anno1404/wine/bin")
+[[ -f $winebin && -x $winebin ]] && winebin=$(dirname "$winebin")
 if [[ ! -x $winebin/wine ]]; then
-  if command -v wine >/dev/null 2>&1; then
+  if [[ -n ${ANNO1404_WINE_BIN:-}${CFG[wine]:-} ]]; then
+    warn "kein Wine in $winebin (Einstellung wine/ANNO1404_WINE_BIN)"; exit 1
+  elif command -v wine >/dev/null 2>&1; then
     winebin=$(dirname "$(command -v wine)")
   else
-    echo "anno1404: kein Wine gefunden (gesucht in $winebin und \$PATH)" >&2
-    exit 1
+    warn "kein Wine gefunden (gesucht in $winebin und \$PATH)"; exit 1
   fi
 fi
 wine=$winebin/wine
 wineserver=$winebin/wineserver
 
-prefix=$(readlink -m "${ANNO1404_PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404/prefix}") # Wine braucht einen absoluten Pfad
+prefix=$(opt_path ANNO1404_PREFIX prefix "${XDG_DATA_HOME:-$HOME/.local/share}/anno1404/prefix")
 marker=$prefix/.anno1404-ready
-gamedata=$(readlink -m "${ANNO1404_GAMEDATA:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404}")
+gamedata=$(opt_path ANNO1404_GAMEDATA gamedata "${XDG_DATA_HOME:-$HOME/.local/share}/anno1404")
 # Ältere Pakete brachten die Spieldaten selbst mit (game/ neben anno1404.reg).
 if [[ -d $data/game ]]; then gamesrc=$data; else gamesrc=$gamedata; fi
 gamedir_win='C:\Program Files (x86)\Ubisoft\Related Designs\ANNO 1404 - Königsedition'
@@ -46,31 +186,13 @@ export WINEPREFIX=$prefix
 winuser=${USER:-$(id -un)}
 export WINEDEBUG=${WINEDEBUG:--all}
 export WINEDLLOVERRIDES=${WINEDLLOVERRIDES:-winemenubuilder.exe=d;mscoree=;mshtml=}
+[[ -n ${CFG[dll_overrides]:-} ]] && WINEDLLOVERRIDES="$WINEDLLOVERRIDES;${CFG[dll_overrides]}"
 # Der Spielpfad enthält ein "ö": Wine braucht eine UTF-8-Locale, um ihn korrekt
 # zu übergeben.
 case "$(locale charmap 2>/dev/null || true)" in
   UTF-8) ;;
   *) export LC_CTYPE=C.UTF-8 ;;
 esac
-
-# --- Einstellungen: ~/.config/anno1404/config, Zeilen "schlüssel=wert" -------
-conffile=${XDG_CONFIG_HOME:-$HOME/.config}/anno1404/config
-
-conf_get() { # SCHLÜSSEL → Wert (leer, wenn nicht gesetzt)
-  [[ -r $conffile ]] || return 0
-  local line
-  while IFS= read -r line || [[ -n $line ]]; do
-    [[ $line == "$1="* ]] && { printf '%s\n' "${line#*=}"; return 0; }
-  done < "$conffile"
-}
-
-conf_set() { # SCHLÜSSEL [WERT] – ohne WERT wird der Schlüssel entfernt
-  mkdir -p "$(dirname "$conffile")"
-  local tmp; tmp=$(mktemp "$conffile.XXXXXX")
-  if [[ -r $conffile ]]; then grep -v "^$1=" "$conffile" > "$tmp" || true; fi
-  if [[ $# -ge 2 ]]; then printf '%s=%s\n' "$1" "$2" >> "$tmp"; fi
-  mv "$tmp" "$conffile"
-}
 
 # --- Direct3D-Renderer: DXVK (Vulkan) oder wined3d (OpenGL) -----------------
 # Wahl: $ANNO1404_DXVK (auto|1|0), sonst "renderer=" aus der Konfiguration
@@ -106,12 +228,11 @@ detect_renderer() {
 
 # Setzt $renderer (dxvk|wined3d) und $renderer_why.
 choose_renderer() {
-  local mode=${ANNO1404_DXVK:-}
-  local src="ANNO1404_DXVK=$mode"
-  if [[ -z $mode ]]; then mode=$(conf_get renderer); src="gespeichert in $conffile"; fi
+  local mode src
+  opt ANNO1404_DXVK renderer auto; mode=$optv; src=$opt_src
   case ${mode:-auto} in
-    1|dxvk|on|yes)     renderer=dxvk;    renderer_why="erzwungen ($src)" ;;
-    0|wined3d|off|no)  renderer=wined3d; renderer_why="erzwungen ($src)" ;;
+    1|dxvk|on|yes|true)    renderer=dxvk;    renderer_why="festgelegt: $src" ;;
+    0|wined3d|off|no|false) renderer=wined3d; renderer_why="festgelegt: $src" ;;
     auto)              read -r renderer renderer_why < <(detect_renderer)
                        renderer_why="automatisch: $renderer_why" ;;
     *) echo "anno1404: unbekannte Renderer-Wahl '$mode' (auto|dxvk|wined3d)" >&2; exit 2 ;;
@@ -153,18 +274,21 @@ setup_renderer() {
 shellkey='HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer'
 savestate=$prefix/.anno1404-savedir
 
-expand_home() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
 
 # Unix-Pfad, den das Spiel als "Dokumente" sieht.
+savedir_want() { # gewünschter Dokumente-Ordner (leer = Wine-Standard)
+  if [[ -n ${ANNO1404_SAVEDIR:-}${CFG[savedir]:-} ]]; then opt_path ANNO1404_SAVEDIR savedir ""; fi
+}
+
 docs_dir() {
-  local want=${ANNO1404_SAVEDIR:-$(conf_get savedir)}
-  if [[ -n $want ]]; then readlink -m "$(expand_home "$want")"
+  local want; want=$(savedir_want)
+  if [[ -n $want ]]; then echo "$want"
   else readlink -f "$prefix/drive_c/users/$winuser/Documents" 2>/dev/null || echo "$HOME/Documents"; fi
 }
 
 apply_savedir() {
-  local want=${ANNO1404_SAVEDIR:-$(conf_get savedir)} applied=""
-  [[ -n $want ]] && want=$(readlink -m "$(expand_home "$want")")
+  local want applied=""
+  want=$(savedir_want)
   [[ -r $savestate ]] && applied=$(<"$savestate")
   [[ $want == "$applied" ]] && return 0
   if [[ -n $want ]]; then
@@ -262,9 +386,55 @@ desktop_remove() {
 # AppImage: Eintrag beim Start automatisch anlegen bzw. nach einem Verschieben
 # des AppImage nachziehen (abschaltbar mit "anno1404 desktop off").
 desktop_auto() {
-  [[ -n ${APPIMAGE:-} && $(conf_get desktop) != off ]] || return 0
+  [[ -n ${APPIMAGE:-} && ${CFG[desktop]:-auto} != off ]] || return 0
   if ! grep -qxF "X-Anno1404-Exec=$APPIMAGE" "$desktopfile" 2>/dev/null; then
     desktop_install quiet && echo "anno1404: Desktop-Eintrag angelegt/aktualisiert: $desktopfile" >&2
+  fi
+}
+
+# --- Lutris ---------------------------------------------------------------------
+# Erzeugt ein Lutris-Installationsskript (Runner "linux"), das diesen Starter
+# aufruft, und übergibt es an "lutris -i". Wine, DXVK, Einlesen der DVD usw.
+# bleiben Sache des Starters; ein Wine aus Lutris lässt sich per
+# "wine = …" in der Konfiguration wählen.
+yaml_quote() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+
+lutris_install() {
+  local variant=${1:-venedig} exe name slug args file
+  exe=$(launcher_path)
+  case $variant in
+    venedig)  name="ANNO 1404 – Königsedition"; slug=anno-1404-koenigsedition-anno1404; args="" ;;
+    original) name="ANNO 1404 (ohne Venedig)";  slug=anno-1404-original-anno1404;       args=original ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  mkdir -p "$gamedata"
+  file=$gamedata/lutris-$variant.yml
+  {
+    echo "# Lutris-Installationsskript, erzeugt von: anno1404 lutris $variant"
+    echo "name: $(yaml_quote "$name")"
+    echo "game_slug: anno-1404"
+    echo "version: $(yaml_quote "anno1404-Starter")"
+    echo "slug: $slug"
+    echo "runner: linux"
+    echo "script:"
+    echo "  game:"
+    echo "    exe: $(yaml_quote "$exe")"
+    [[ -n $args ]] && echo "    args: $args"
+    echo "    working_dir: $(yaml_quote "$gamedata")"
+  } > "$file"
+  echo "Lutris-Skript: $file (startet $exe${args:+ $args})"
+  if [[ -z ${APPIMAGE:-} && $exe == /nix/store/* ]]; then
+    warn "Hinweis: $exe liegt im Nix-Store und ändert sich bei Updates (besser: nix profile install …#anno1404)."
+  fi
+  # Icon für die Lutris-Bibliothek, falls Lutris keins von lutris.net lädt
+  ensure_icons
+  local licon=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps/lutris_anno-1404.png
+  [[ -e $licon || ! -r $gamesrc/icons/128x128.png ]] || install -Dm644 "$gamesrc/icons/128x128.png" "$licon"
+  if command -v lutris >/dev/null 2>&1; then
+    echo "Öffne Lutris …"
+    nohup lutris -i "$file" >/dev/null 2>&1 &
+  else
+    echo "Lutris nicht gefunden. In Lutris: „+“ → „Ein lokales Installationsskript installieren“ → diese Datei wählen."
   fi
 }
 
@@ -664,6 +834,12 @@ Aufruf: anno1404 [BEFEHL] [ARGUMENTE…]
   restore-activation DATEI.tar.gz
                       Aktivierungsdaten zurückspielen (nur sinnvoll auf
                       demselben Rechner bzw. derselben Hardware)
+  config [edit|path|template]
+                      wirksame Einstellungen anzeigen bzw. die Datei
+                      (~/.config/anno1404/config.toml) bearbeiten
+  lutris [venedig|original]
+                      Spiel in Lutris eintragen (Installationsskript erzeugen
+                      und an Lutris übergeben)
   info                Pfade anzeigen
   help                diese Hilfe
 
@@ -703,7 +879,7 @@ case $cmd in
   savedir)
     if [[ $# -eq 0 ]]; then
       echo "Spielstände: $(docs_dir)/ANNO 1404 Venedig/Savegames"
-      [[ -n ${ANNO1404_SAVEDIR:-} || -n $(conf_get savedir) ]] || echo "(Standard; ändern mit: anno1404 savedir ORDNER)"
+      [[ -n ${ANNO1404_SAVEDIR:-}${CFG[savedir]:-} ]] || echo "(Standard; ändern mit: anno1404 savedir ORDNER)"
     else
       [[ $# -eq 1 ]] || { usage >&2; exit 2; }
       ensure_prefix
@@ -726,6 +902,28 @@ case $cmd in
       install) conf_set desktop; desktop_install ;;
       remove)  desktop_remove ;;
       off)     conf_set desktop off; desktop_remove ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    ;;
+  lutris) lutris_install "$@" ;;
+  config)
+    case ${1:-show} in
+      path)     echo "$conffile" ;;
+      template) conf_template ;;
+      edit)
+        if [[ ! -f $conffile ]]; then mkdir -p "$(dirname "$conffile")"; conf_template > "$conffile"; fi
+        exec "${VISUAL:-${EDITOR:-nano}}" "$conffile" ;;
+      show)
+        echo "Konfiguration: $conffile$([[ -f $conffile ]] || echo ' (nicht vorhanden – anno1404 config edit)')"
+        choose_renderer
+        opt ANNO1404_DXVK renderer auto;      printf '  %-10s %-34s %s\n' renderer "$renderer ($optv)" "$opt_src"
+        printf '  %-10s %-34s %s\n' savedir "$(docs_dir)" "$([[ -n ${ANNO1404_SAVEDIR:-} ]] && echo 'Umgebung (ANNO1404_SAVEDIR)' || { [[ -n ${CFG[savedir]:-} ]] && echo Konfiguration || echo 'Standard (Wine)'; })"
+        printf '  %-10s %-34s %s\n' desktop "${CFG[desktop]:-auto}" "$([[ -n ${CFG[desktop]:-} ]] && echo Konfiguration || echo Standard)"
+        opt ANNO1404_PREFIX prefix x;          printf '  %-10s %-34s %s\n' prefix "$prefix" "$opt_src"
+        opt ANNO1404_GAMEDATA gamedata x;      printf '  %-10s %-34s %s\n' gamedata "$gamedata" "$opt_src"
+        opt ANNO1404_WINE_BIN wine x;          printf '  %-10s %-34s %s\n' wine "$winebin" "$opt_src"
+        printf '  %-10s %-34s\n' dll_overrides "${CFG[dll_overrides]:-–}"
+        for k in "${!CFGENV[@]}"; do printf '  [env] %s = %s\n' "$k" "${CFGENV[$k]}"; done ;;
       *) usage >&2; exit 2 ;;
     esac
     ;;

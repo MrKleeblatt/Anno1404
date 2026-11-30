@@ -62,6 +62,8 @@ anno1404 import [QUELLE]
 anno1404 renderer [auto|dxvk|wined3d]
 anno1404 savedir [ORDNER|default]
 anno1404 desktop [install|remove|off]
+anno1404 config [edit|path|template]
+anno1404 lutris [venedig|original]
 anno1404 backup-activation  DATEI.tar.gz
 anno1404 restore-activation DATEI.tar.gz
 anno1404 help
@@ -82,6 +84,42 @@ Dokumente-Ordner des Spiels um und verschiebt vorhandene Spielstände mit.
 online (anfangs 3 Aktivierungen). Danach läuft es offline. Die Aktivierung
 mit `backup-activation` sichern – das Archiv enthält die Seriennummer.
 
+## Einstellungen
+
+`anno1404 config edit` legt `.config/anno1404/config.toml` (relativ zum
+Home-Verzeichnis) mit allen Optionen als Kommentar an. Beispiel:
+
+```toml
+renderer = "dxvk"                 # auto | dxvk | wined3d
+savedir  = "Nextcloud/Anno1404"   # Ordner für Spielstände
+wine     = ".local/share/lutris/runners/wine/wine-ge-8-26-x86_64/bin"
+
+[env]
+DXVK_HUD = "fps"
+```
+
+Relative Pfade gelten relativ zum Home-Verzeichnis. `anno1404 config` zeigt die
+wirksamen Werte und woher sie stammen. Reihenfolge: Umgebungsvariable
+(`ANNO1404_DXVK`, `ANNO1404_SAVEDIR`, `ANNO1404_PREFIX`, `ANNO1404_GAMEDATA`,
+`ANNO1404_WINE_BIN`, `ANNO1404_CONFIG`) vor Datei vor Standardwert.
+Befehle wie `anno1404 renderer dxvk` schreiben in dieselbe Datei.
+
+## Lutris
+
+```sh
+anno1404 lutris            # ANNO 1404 Venedig
+anno1404 lutris original   # zusätzlich das Hauptspiel ohne Addon
+```
+
+Erzeugt ein Lutris-Installationsskript (`.local/share/anno1404/lutris-*.yml`)
+und öffnet es in Lutris; dort nur noch „Install“ klicken. Ohne Lutris im `PATH`
+die Datei in Lutris über „+“ → „Ein lokales Installationsskript installieren“
+wählen. Der Eintrag nutzt den Runner „Linux“ und startet diesen Starter – das
+Einlesen der DVD, DXVK und der Spielstand-Ordner funktionieren also wie
+gewohnt. Ein Wine aus Lutris (z. B. Wine-GE) lässt sich per `wine = …` in der
+Konfiguration wählen. Beim AppImage das Skript aus dem AppImage heraus
+erzeugen (`./ANNO_….AppImage lutris`), dann zeigt der Eintrag auf das AppImage.
+
 ## Dateien
 
 Relativ zum Home-Verzeichnis:
@@ -90,7 +128,7 @@ Relativ zum Home-Verzeichnis:
 |---|---|
 | Eingelesene Spieldaten (`game`, `redist`, `icons`; änderbar über `ANNO1404_GAMEDATA`) | `.local/share/anno1404` |
 | Wine-Prefix (alle Varianten gemeinsam, änderbar über `ANNO1404_PREFIX`) | `.local/share/anno1404/prefix` |
-| Einstellungen des Starters | `.config/anno1404/config` |
+| Einstellungen des Starters | `.config/anno1404/config.toml` |
 | Spielstände | `Documents/ANNO 1404 Venedig/Savegames` |
 
 Relativ zum Prefix:
