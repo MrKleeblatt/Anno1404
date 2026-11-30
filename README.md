@@ -14,6 +14,10 @@ nix build .#deb      -o result-deb
 nix build .#anno1404 -o result-nix
 ```
 
+Werkzeuge für Entwicklung und Releases (`gh`, `gpg`, `actionlint`,
+`shellcheck`, `dpkg`) stellt die Devshell bereit: mit direnv einmalig
+`direnv allow`, sonst `nix develop`.
+
 ## Installieren
 
 | Format | Für | Start |
