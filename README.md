@@ -106,6 +106,7 @@ anno1404 config [edit|path|template]
 anno1404 lutris [venedig|original]
 anno1404 backup-activation  DATEI.tar.gz
 anno1404 restore-activation DATEI.tar.gz
+anno1404 uninstall [--all] [--yes]
 anno1404 help
 ```
 
@@ -179,6 +180,25 @@ Relativ zum Prefix:
 | Profile, Erfolge | `drive_c/users/<Benutzer>/AppData/Roaming/Ubisoft/Anno1404/Profiles` |
 | Spieleinstellungen | `drive_c/users/<Benutzer>/AppData/Roaming/Ubisoft/Anno1404Addon/Config` |
 | DXVK-Logs | `dxvk-logs` |
+
+## Deinstallieren
+
+`apt remove`, das Entfernen aus der NixOS-Konfiguration oder das Löschen des
+AppImage entfernen nur das Programm. Was der Starter im Home-Verzeichnis
+angelegt hat, löscht vorher:
+
+```bash
+anno1404 uninstall         # Spieldaten, Icons, Startmenü-Eintrag, Lutris-Skripte, Einstellungen
+anno1404 uninstall --all   # zusätzlich das Wine-Prefix samt Aktivierung
+```
+
+Der Befehl zeigt erst an, was gelöscht wird, und fragt nach (`--yes` überspringt
+das). Ohne `--all` bleibt das Prefix mit der Aktivierung erhalten, ein späteres
+Neueinlesen der DVD kostet dann keine neue Aktivierung. Mit `--all` wird die
+Aktivierung vorher nach `~/anno1404-aktivierung-<Datum>.tar.gz` gesichert.
+Spielstände werden nie gelöscht. Danach das Programm selbst entfernen
+(`sudo apt remove anno1404-koenigsedition`, NixOS-Konfiguration bzw.
+`nix profile remove anno1404`, AppImage-Datei löschen).
 
 ## Releases und APT-Repository
 

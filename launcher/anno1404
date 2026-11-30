@@ -163,10 +163,12 @@ done
 winebin=$(opt_path ANNO1404_WINE_BIN wine "$root/lib/anno1404/wine/bin")
 [[ -f $winebin && -x $winebin ]] && winebin=$(dirname "$winebin")
 if [[ ! -x $winebin/wine ]]; then
-  if [[ -n ${ANNO1404_WINE_BIN:-}${CFG[wine]:-} ]]; then
-    warn "kein Wine in $winebin (Einstellung wine/ANNO1404_WINE_BIN)"; exit 1
-  elif command -v wine >/dev/null 2>&1; then
+  if [[ -z ${ANNO1404_WINE_BIN:-}${CFG[wine]:-} ]] && command -v wine >/dev/null 2>&1; then
     winebin=$(dirname "$(command -v wine)")
+  elif [[ ${1:-} == uninstall ]]; then
+    winebin="" # Aufräumen geht auch ohne Wine
+  elif [[ -n ${ANNO1404_WINE_BIN:-}${CFG[wine]:-} ]]; then
+    warn "kein Wine in $winebin (Einstellung wine/ANNO1404_WINE_BIN)"; exit 1
   else
     warn "kein Wine gefunden (gesucht in $winebin und \$PATH)"; exit 1
   fi
@@ -805,6 +807,114 @@ run_game() {
   "$wine" start /wait /d "$gamedir_win" "$gamedir_win\\$exe" "$@"
 }
 
+# --- Deinstallieren -------------------------------------------------------------
+# Entfernt, was der Starter im Home-Verzeichnis angelegt hat. Das Programm
+# selbst (.deb, Nix-Paket, AppImage) entfernt der Paketmanager bzw. der Benutzer.
+# Standard: Wine-Prefix (mit Aktivierung) bleibt; --all löscht es auch und
+# sichert vorher die Aktivierung. Spielstände werden nie gelöscht.
+
+# Nur echte Wine-Prefixe, nie /, $HOME oder ein Elternverzeichnis davon.
+prefix_deletable() {
+  local p h
+  p=$(readlink -m "$prefix"); h=$(readlink -m "$HOME")
+  [[ -d $p && ( -f $p/system.reg || -d $p/drive_c ) ]] || return 1
+  [[ $p != / && $p != "$h" && $h != "$p"/* ]]
+}
+
+uninstall() {
+  local all=0 yes=0 a f answer docs pdocs backup="" lutris=0 entry=0
+  local -a items=() keep=()
+  for a in "$@"; do
+    case $a in
+      --all)    all=1 ;;
+      -y|--yes) yes=1 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+
+  # Spieldaten: nur die eigenen Einträge, nie das ganze (evtl. umkonfigurierte) Verzeichnis
+  for f in "$gamedata"/{game,redist,icons,.import,.import-complete} "$gamedata"/lutris-*.yml; do
+    [[ -e $f || -L $f ]] || continue
+    items+=("$f"); [[ $f == *.yml ]] && lutris=1
+  done
+  for f in "${XDG_DATA_HOME:-$HOME/.local/share}"/icons/hicolor/*/apps/{anno1404,lutris_anno-1404}.png; do
+    [[ -e $f ]] && items+=("$f")
+  done
+  if grep -q '^X-Anno1404-Exec=' "$desktopfile" 2>/dev/null; then items+=("$desktopfile"); entry=1; fi
+  for f in "$confdir"/config.toml "$confdir"/config.alt "$confdir"/config; do
+    [[ -e $f ]] && items+=("$f")
+  done
+  [[ $conffile == "$confdir"/* || ! -e $conffile ]] || keep+=("$conffile (Konfiguration aus ANNO1404_CONFIG)")
+
+  docs=$(docs_dir) # vor dem Löschen des Prefix bestimmen
+  if [[ -d $prefix ]]; then
+    if (( all )); then
+      prefix_deletable || { warn "$prefix sieht nicht wie ein Wine-Prefix aus – Abbruch, nichts gelöscht."; exit 1; }
+      pdocs=$prefix/drive_c/users/$winuser/Documents
+      if [[ -d $pdocs && ! -L $pdocs ]] && compgen -G "$pdocs/[Aa][Nn][Nn][Oo] 1404*" >/dev/null; then
+        warn "Im Prefix liegen Spielstände ($pdocs). Bitte erst sichern oder mit"
+        warn "'anno1404 savedir ORDNER' verschieben – Abbruch, nichts gelöscht."
+        exit 1
+      fi
+      items+=("$prefix")
+      [[ -d $prefix/drive_c/ProgramData/Solidshield ]] && backup=$HOME/anno1404-aktivierung-$(date +%Y%m%d-%H%M%S).tar.gz
+    else
+      keep+=("$prefix (Wine-Prefix mit Aktivierung; mitlöschen: anno1404 uninstall --all)")
+    fi
+  fi
+  keep+=("$docs/ANNO 1404* (Spielstände und Screenshots)")
+
+  if (( ${#items[@]} )); then
+    echo "Wird gelöscht:"
+    for f in "${items[@]}"; do printf '  %6s  %s\n' "$(du -sh "$f" 2>/dev/null | cut -f1)" "$f"; done
+  else
+    echo "Nichts zu löschen."
+  fi
+  echo "Bleibt erhalten:"
+  printf '  %s\n' "${keep[@]}"
+  [[ -z $backup ]] || echo "Die Aktivierung wird vorher gesichert nach: $backup"
+
+  if (( ${#items[@]} && !yes )); then
+    if [[ -t 0 ]]; then
+      read -r -p "Wirklich löschen? [j/N] " answer
+      [[ $answer =~ ^[jJyY] ]] || { echo "Abgebrochen, nichts gelöscht."; exit 1; }
+    else
+      warn "keine Rückfrage möglich – bestätigen mit: anno1404 uninstall$( ((all)) && echo ' --all') --yes"
+      exit 1
+    fi
+  fi
+
+  if (( ${#items[@]} )); then
+    # Laufendes Spiel bzw. Wine im Prefix beenden, bevor Dateien verschwinden
+    [[ -n $winebin && -d $prefix ]] && { "$wineserver" -k 2>/dev/null || true; }
+    if [[ -n $backup ]]; then
+      (umask 077; tar -C "$prefix/drive_c/ProgramData" -czf "$backup" Solidshield) \
+        || { warn "Sichern der Aktivierung fehlgeschlagen – Abbruch, nichts gelöscht."; exit 1; }
+    fi
+    rm -rf -- "${items[@]}"
+    rmdir -- "$confdir" "$gamedata" 2>/dev/null || true
+    if (( entry )); then
+      command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$appsdir" 2>/dev/null || true
+    fi
+    echo "Gelöscht."
+    [[ -z $backup ]] || echo "Aktivierung gesichert: $backup (enthält die Seriennummer – privat halten)."
+  fi
+
+  echo
+  echo "Das Programm selbst entfernen:"
+  if [[ -n ${APPIMAGE:-} ]]; then
+    echo "  AppImage-Datei löschen: $APPIMAGE"
+  elif [[ $self == /opt/anno1404/* ]]; then
+    echo "  sudo apt remove anno1404-koenigsedition"
+  elif [[ $self == /nix/store/* ]]; then
+    echo "  aus der NixOS-/Home-Manager-Konfiguration nehmen bzw. nix profile remove anno1404"
+  else
+    echo "  $self"
+  fi
+  (( lutris )) && echo "  In Lutris den Eintrag „ANNO 1404“ entfernen (Rechtsklick → Entfernen)."
+  return 0
+}
+
 usage() {
   cat <<EOF
 Aufruf: anno1404 [BEFEHL] [ARGUMENTE…]
@@ -840,6 +950,13 @@ Aufruf: anno1404 [BEFEHL] [ARGUMENTE…]
   lutris [venedig|original]
                       Spiel in Lutris eintragen (Installationsskript erzeugen
                       und an Lutris übergeben)
+  uninstall [--all] [--yes]
+                      Eingelesene Spieldaten, Icons, Startmenü-Eintrag,
+                      Lutris-Skripte und Einstellungen löschen. Das Wine-Prefix
+                      (Aktivierung!) bleibt, außer mit --all (die Aktivierung
+                      wird dann vorher nach ~/anno1404-aktivierung-….tar.gz
+                      gesichert). Spielstände werden nie gelöscht. Das Programm
+                      selbst entfernt der Paketmanager.
   info                Pfade anzeigen
   help                diese Hilfe
 
@@ -906,6 +1023,7 @@ case $cmd in
     esac
     ;;
   lutris) lutris_install "$@" ;;
+  uninstall) uninstall "$@" ;;
   config)
     case ${1:-show} in
       path)     echo "$conffile" ;;
