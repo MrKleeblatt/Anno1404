@@ -4,7 +4,7 @@
 , common, portableWine, dxvk, version }:
 
 let
-  debVersion = "${version}-3";
+  debVersion = "${version}-4";
   depends = lib.concatStringsSep ", " [
     "bash" "diffutils" "findutils" "util-linux" "icoutils" "hicolor-icon-theme"
     "libc6 (>= 2.31)"
