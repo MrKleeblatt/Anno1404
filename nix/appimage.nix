@@ -1,5 +1,6 @@
-# AppImage (Typ 2): portables Wine + Spieldaten in einem SquashFS hinter der
-# statischen AppImage-Runtime. Läuft auf Debian & Co. direkt, auf NixOS über
+# AppImage (Typ 2): portables Wine + DXVK + Starter in einem SquashFS hinter der
+# statischen AppImage-Runtime. Keine Spieldaten – die DVD wird beim ersten Start
+# eingelesen. Läuft auf Debian & Co. direkt, auf NixOS über
 # `appimage-run`.
 #
 # Layout im Image:
@@ -7,9 +8,9 @@
 #   dxvk/x32/                   (DXVK, wird bei Bedarf ins Prefix kopiert)
 #   usr/bin/anno1404            (gemeinsamer Starter)
 #   usr/lib/anno1404/wine/      (portables Wine)
-#   game/, redist/              (direkt aus dem Payload im Store)
-{ lib, stdenvNoCC, fetchurl, writeText, squashfsTools
-, common, payload, portableWine, dxvk, version }:
+#   setup.iss, anno1404-files.sha256
+{ lib, stdenvNoCC, fetchurl, writeText, squashfsTools, icoutils, glibc, libpng, zlib
+, common, portableWine, dxvk, version }:
 
 let
   runtime = fetchurl {
@@ -36,11 +37,15 @@ stdenvNoCC.mkDerivation {
     mkdir -p appdir/usr/bin appdir/usr/lib/anno1404
     cp ${common}/bin/anno1404 appdir/usr/bin/anno1404
     cp -a ${portableWine} appdir/usr/lib/anno1404/wine
+    # icoutils samt Bibliotheken und Lader (für die Icons aus Addon.exe)
+    ic=appdir/usr/lib/anno1404/icoutils; mkdir -p $ic
+    cp ${icoutils}/bin/wrestool ${icoutils}/bin/icotool $ic/
+    cp -L ${glibc}/lib/ld-linux-x86-64.so.2 ${glibc}/lib/libc.so.6 ${glibc}/lib/libm.so.6 \
+          ${libpng}/lib/libpng16.so.16 ${zlib}/lib/libz.so.1 $ic/
     cp ${common}/share/anno1404/anno1404.reg appdir/anno1404.reg
     cp -r ${dxvk} appdir/dxvk
+    cp ${common}/share/anno1404/setup.iss ${common}/share/anno1404/anno1404-files.sha256 appdir/
     cp ${common}/share/applications/anno1404.desktop appdir/anno1404.desktop
-    cp ${common}/share/icons/hicolor/256x256/apps/anno1404.png appdir/anno1404.png
-    ln -s anno1404.png appdir/.DirIcon
 
     cp ${appRun} appdir/AppRun
     chmod -R u+w,go-w,a+rX appdir
@@ -49,16 +54,12 @@ stdenvNoCC.mkDerivation {
     runHook postBuild
   '';
 
-  # SquashFS direkt hinter die Runtime schreiben (spart eine Kopie von ~3 GB).
   installPhase = ''
     runHook preInstall
 
     offset=$(stat -c %s ${runtime})
-    mksquashfs appdir/AppRun appdir/anno1404.desktop appdir/anno1404.png \
-      appdir/.DirIcon appdir/anno1404.reg appdir/dxvk appdir/usr \
-      ${payload}/game ${payload}/redist \
-      $out -offset "$offset" -noappend \
-      -comp zstd -Xcompression-level 9 -b 1M \
+    mksquashfs appdir $out -offset "$offset" -noappend \
+      -comp zstd -Xcompression-level 19 -b 1M \
       -all-root -root-mode 0755 \
       -processors "$NIX_BUILD_CORES" -no-progress
     dd if=${runtime} of=$out conv=notrunc status=none
@@ -71,7 +72,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     description = "ANNO 1404 – Königsedition als AppImage (private Paketierung)";
-    license = lib.licenses.unfree;
+    license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
   };
 }

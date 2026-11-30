@@ -2,15 +2,19 @@
 # ANNO 1404 – Königsedition: gemeinsamer Starter für Nix, AppImage und Debian.
 #
 # Erwartetes Layout (überschreibbar per Umgebungsvariable):
-#   ANNO1404_DATA      Verzeichnis mit game/, redist/ und anno1404.reg
-#                      (Standard: <root>/share/anno1404, root = ../ von diesem Skript)
+#   ANNO1404_DATA      Paketdaten: anno1404.reg, setup.iss, anno1404-files.sha256,
+#                      dxvk/ (Standard: <root>/share/anno1404, root = ../ von hier)
+#   ANNO1404_GAMEDATA  von der DVD eingelesene Spieldaten: game/, redist/, icons/
+#                      (Standard: ${XDG_DATA_HOME:-~/.local/share}/anno1404)
 #   ANNO1404_WINE_BIN  Verzeichnis mit wine und wineserver
 #                      (Standard: <root>/lib/anno1404/wine/bin, sonst wine aus $PATH)
 #   ANNO1404_PREFIX    Wine-Prefix des Benutzers
 #                      (Standard: ${XDG_DATA_HOME:-~/.local/share}/anno1404/prefix)
 #
-# Die Spieldaten werden nur gelesen. Alles Veränderliche (Aktivierung, Profile,
-# Spielstände, Einstellungen) liegt im Prefix. Alle drei Paketvarianten nutzen
+# Die Pakete enthalten keine Spieldaten. Beim ersten Start wird die DVD (oder
+# ein .iso-Abbild) einmalig eingelesen: Das Original-Setup läuft unbeaufsichtigt
+# in einem Wegwerf-Prefix, das Ergebnis wird per SHA-256 geprüft.
+# Aktivierung, Profile und Einstellungen liegen im Prefix. Alle drei Paketvarianten nutzen
 # standardmäßig dasselbe Prefix und damit dieselbe Aktivierung.
 set -euo pipefail
 
@@ -32,6 +36,9 @@ wineserver=$winebin/wineserver
 
 prefix=$(readlink -m "${ANNO1404_PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404/prefix}") # Wine braucht einen absoluten Pfad
 marker=$prefix/.anno1404-ready
+gamedata=$(readlink -m "${ANNO1404_GAMEDATA:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404}")
+# Ältere Pakete brachten die Spieldaten selbst mit (game/ neben anno1404.reg).
+if [[ -d $data/game ]]; then gamesrc=$data; else gamesrc=$gamedata; fi
 gamedir_win='C:\Program Files (x86)\Ubisoft\Related Designs\ANNO 1404 - Königsedition'
 gamedir=$prefix/drive_c/Program\ Files\ \(x86\)/Ubisoft/Related\ Designs/ANNO\ 1404\ -\ Königsedition
 
@@ -73,12 +80,12 @@ dxvk_dlls=(d3d8 d3d9 d3d10core d3d11 dxgi)
 
 # Gibt "dxvk GRUND" oder "wined3d GRUND" aus.
 detect_renderer() {
-  local c dev drv vendor id ver
+  local c dev drv id ver
   for c in /sys/class/drm/card*; do
     [[ $c =~ /card[0-9]+$ && -r $c/device/vendor ]] || continue
     dev=$c/device
     drv=$(basename "$(readlink -f "$dev/driver" 2>/dev/null)")
-    vendor=$(<"$dev/vendor"); id=$(( $(<"$dev/device") ))
+    id=$(( $(<"$dev/device") ))
     case $drv in
       amdgpu) echo "dxvk AMD-GPU (amdgpu)"; return ;;
       xe)     echo "dxvk Intel-GPU (xe)"; return ;;
@@ -193,7 +200,6 @@ move_gamedocs() {
 # --- Desktop-Eintrag ------------------------------------------------------------
 appsdir=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 desktopfile=$appsdir/anno1404.desktop
-iconfile=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/anno1404.png
 
 # Exec-Argument nach Desktop-Entry-Spezifikation quoten.
 desktop_quote() {
@@ -211,14 +217,10 @@ launcher_path() {
 }
 
 desktop_install() {
-  local quiet=${1:-} exe icon_src q
+  local quiet=${1:-} exe q
   exe=$(launcher_path); q=$(desktop_quote "$exe")
-  for icon_src in "$data/anno1404.png" "$root/share/icons/hicolor/256x256/apps/anno1404.png" \
-                  /usr/share/icons/hicolor/256x256/apps/anno1404.png; do
-    [[ -r $icon_src ]] && break
-  done
-  mkdir -p "$appsdir" "$(dirname "$iconfile")"
-  [[ -r $icon_src ]] && install -m644 "$icon_src" "$iconfile"
+  mkdir -p "$appsdir"
+  ensure_icons
   cat > "$desktopfile.tmp" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -227,7 +229,7 @@ GenericName=Aufbaustrategie
 Comment=ANNO 1404 mit Venedig-Addon (Wine)
 TryExec=${exe//\\/\\\\}
 Exec=$q
-Icon=$iconfile
+Icon=anno1404
 Terminal=false
 Categories=Game;StrategyGame;
 StartupWMClass=addon.exe
@@ -252,7 +254,7 @@ DESKTOP
 }
 
 desktop_remove() {
-  rm -f "$desktopfile" "$iconfile"
+  rm -f "$desktopfile"
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$appsdir" 2>/dev/null || true
   echo "Desktop-Eintrag entfernt."
 }
@@ -279,8 +281,8 @@ ensure_prefix() {
     "$wineserver" -w
     # DirectX-Laufzeitbibliotheken, die das Original-Setup installiert
     for d in system32 syswow64; do
-      if [[ -d $data/redist/$d ]]; then
-        cp -f "$data/redist/$d/"*.dll "$prefix/drive_c/windows/$d/"
+      if [[ -d $gamesrc/redist/$d ]]; then
+        cp -f "$gamesrc/redist/$d/"*.dll "$prefix/drive_c/windows/$d/"
         chmod u+w "$prefix/drive_c/windows/$d/"*.dll
       fi
     done
@@ -299,7 +301,302 @@ ensure_prefix() {
     echo "anno1404: $gamedir ist ein echtes Verzeichnis; bitte entfernen oder umbenennen." >&2
     exit 1
   fi
-  ln -sfn "$data/game" "$gamedir"
+  ln -sfn "$gamesrc/game" "$gamedir"
+}
+
+# --- Spieldaten von DVD/ISO einlesen ------------------------------------------
+iconsizes=(16x16 24x24 32x32 48x48 64x64 128x128 256x256)
+
+game_ready() {
+  [[ -f $gamesrc/game/Addon.exe ]] && { [[ $gamesrc == "$data" ]] || [[ -f $gamedata/.import-complete ]]; }
+}
+
+have_gui() { [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && ! [[ -t 0 && -t 2 ]]; }
+
+# Rückfallebene ohne zenity/kdialog: Dialoge über Wine selbst (VBScript per
+# cscript) in einem eigenen Wegwerf-Prefix. Gibt die Ausgabe des Skripts aus.
+wine_vbs() { # VBSCRIPT-TEXT
+  (
+    export WINEPREFIX=$gamedata/.import/dialog-prefix WINEDEBUG=-all
+    export WINEDLLOVERRIDES='winemenubuilder.exe=d;mscoree=;mshtml='
+    mkdir -p "$WINEPREFIX"
+    [[ -f $WINEPREFIX/system.reg ]] || { "$wine" wineboot -i >/dev/null 2>&1; "$wineserver" -w; }
+    local f=$gamedata/.import/dialog.vbs
+    printf '%s\r\n' "$1" | iconv -f UTF-8 -t CP1252//TRANSLIT > "$f"
+    "$wine" cscript //nologo "$(unixpath_to_win "$f")" 2>/dev/null | tr -d '\r' | iconv -f CP1252 -t UTF-8
+  )
+}
+
+vbs_str() { # Bash-Text → VBScript-Ausdruck (Zeilenumbrüche, Anführungszeichen)
+  local t=${1//\"/\"\"}
+  t=${t//$'\n'/\" \& vbCrLf \& \"}
+  printf '"%s"' "$t"
+}
+
+say() { # Meldung im Terminal oder als Dialog
+  echo "anno1404: $*" >&2
+  if have_gui; then
+    if command -v zenity >/dev/null 2>&1; then zenity --info --no-wrap --title "ANNO 1404" --text "$*" 2>/dev/null || true
+    elif command -v kdialog >/dev/null 2>&1; then kdialog --title "ANNO 1404" --msgbox "$*" 2>/dev/null || true
+    else wine_vbs "MsgBox $(vbs_str "$*"), vbInformation, \"ANNO 1404\"" >/dev/null || true
+    fi
+  fi
+}
+
+# Icons (beim Einlesen aus der Spiel-EXE gewonnen) ins Icon-Theme des Benutzers.
+ensure_icons() {
+  if [[ ! -f $gamesrc/icons/256x256.png && $gamesrc == "$gamedata" && -f $gamedata/game/Addon.exe ]]; then
+    extract_icons "$gamedata"
+  fi
+  install_icons
+}
+
+install_icons() {
+  local sz base=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor
+  for sz in "${iconsizes[@]}"; do
+    [[ -r $gamesrc/icons/$sz.png ]] || continue
+    install -Dm644 "$gamesrc/icons/$sz.png" "$base/$sz/apps/anno1404.png"
+  done
+}
+
+is_game_disc() { [[ -f $1/setup.exe && -f $1/data2.cab && -f $1/setup.isn ]]; }
+
+# Bereits eingehängte DVD suchen.
+find_disc() {
+  local d
+  for d in /run/media/"$winuser"/* /media/"$winuser"/* /media/* /mnt/*; do
+    is_game_disc "$d" && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+mountpoint_of() { findmnt -n -S "$1" -o TARGET 2>/dev/null | head -1; }
+
+# Hängt Blockgerät $1 per udisks ein (falls nötig) und setzt $um_mp.
+# (Keine Kommandosubstitution: unmount_dev/loop_dev müssen erhalten bleiben.)
+udisks_mount() {
+  um_mp=$(mountpoint_of "$1")
+  if [[ -z $um_mp ]]; then
+    sleep 2; um_mp=$(mountpoint_of "$1") # Automount des Desktops abwarten
+  fi
+  if [[ -z $um_mp ]]; then
+    udisksctl mount -b "$1" --no-user-interaction >/dev/null 2>&1 || return 1
+    um_mp=$(mountpoint_of "$1"); unmount_dev=$1
+  fi
+  [[ -n $um_mp ]]
+}
+
+unmount_dev=""; loop_dev=""
+import_cleanup() {
+  [[ -n $unmount_dev ]] && udisksctl unmount -b "$unmount_dev" --no-user-interaction >/dev/null 2>&1 || true
+  [[ -n $loop_dev ]] && udisksctl loop-delete -b "$loop_dev" --no-user-interaction >/dev/null 2>&1 || true
+  unmount_dev=""; loop_dev=""
+}
+
+# QUELLE (Ordner, .iso oder Laufwerk) → setzt $srcdir (Ordner mit DVD-Inhalt).
+resolve_source() {
+  local src=$1 out
+  if [[ -d $src ]]; then srcdir=$src; return 0; fi
+  command -v udisksctl >/dev/null 2>&1 || {
+    echo "anno1404: udisksctl fehlt (Paket udisks2). Bitte die DVD bzw. das Abbild selbst einhängen" >&2
+    echo "          (z. B. sudo mount -o loop,ro DATEI.iso /mnt) und dann: anno1404 import /mnt" >&2
+    return 1; }
+  if [[ -b $src ]]; then
+    udisks_mount "$src" || { echo "anno1404: $src lässt sich nicht einhängen (keine DVD eingelegt?)" >&2; return 1; }
+    srcdir=$um_mp; return 0
+  fi
+  if [[ -f $src ]]; then
+    out=$(udisksctl loop-setup -r -f "$src" --no-user-interaction 2>&1) || {
+      echo "anno1404: Abbild lässt sich nicht einhängen: $out" >&2; return 1; }
+    loop_dev=$(grep -o '/dev/loop[0-9]*' <<<"$out" | head -1)
+    udisks_mount "$loop_dev" || { echo "anno1404: $loop_dev lässt sich nicht einhängen" >&2; return 1; }
+    srcdir=$um_mp; return 0
+  fi
+  echo "anno1404: Quelle nicht gefunden: $src" >&2; return 1
+}
+
+# Quelle automatisch finden oder erfragen; setzt $chosen (Ordner/ISO/Gerät).
+choose_source() {
+  local d f
+  chosen=""
+  if d=$(find_disc); then chosen=$d; return 0; fi
+  if command -v udisksctl >/dev/null 2>&1; then
+    for d in /dev/sr[0-9]; do
+      [[ -b $d ]] || continue
+      if udisks_mount "$d" 2>/dev/null && is_game_disc "$um_mp"; then chosen=$um_mp; return 0; fi
+      import_cleanup
+    done
+  fi
+  local text="Die Spieldaten werden einmalig von der ANNO-1404-DVD eingelesen (ca. 4 GB, einige Minuten).
+Dabei läuft das Original-Setup von Ubisoft unbeaufsichtigt; es gelten dessen Lizenzbedingungen.
+
+Bitte die DVD einlegen oder ein .iso-Abbild der DVD auswählen."
+  if have_gui && command -v zenity >/dev/null 2>&1; then
+    zenity --question --no-wrap --title "ANNO 1404" --ok-label "ISO-Abbild wählen …" \
+      --cancel-label "Abbrechen" --text "$text" 2>/dev/null </dev/null || return 1
+    if d=$(find_disc); then chosen=$d; return 0; fi # DVD inzwischen eingelegt?
+    chosen=$(zenity --file-selection --title "ANNO 1404: DVD-Abbild (.iso) wählen" \
+      --file-filter "DVD-Abbild | *.iso *.ISO" --file-filter "Alle Dateien | *" 2>/dev/null </dev/null) || return 1
+  elif have_gui && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "ANNO 1404" --msgbox "$text" 2>/dev/null || true
+    if d=$(find_disc); then chosen=$d; return 0; fi
+    chosen=$(kdialog --title "ANNO 1404: DVD-Abbild wählen" --getopenfilename "$HOME" "*.iso *.ISO|DVD-Abbild" 2>/dev/null) || return 1
+  elif [[ -t 0 ]]; then
+    printf '%s\n\nPfad zur .iso-Datei, zum DVD-Ordner oder Laufwerk: ' "$text" >&2
+    read -r f; chosen=$(expand_home "$f")
+  elif have_gui; then
+    # Wines eigene Dialoge: Hinweis, dann Datei-/Ordnerauswahl (zeigt auch .iso)
+    f=$(wine_vbs "If MsgBox($(vbs_str "$text"), vbOKCancel + vbInformation, \"ANNO 1404\") <> vbOK Then WScript.Quit 1
+Set f = CreateObject(\"Shell.Application\").BrowseForFolder(0, \"DVD-Abbild (.iso) oder DVD-Laufwerk wählen\", &H4010, 17)
+If f Is Nothing Then WScript.Quit 1
+WScript.Echo f.Self.Path") || return 1
+    [[ -n $f ]] || return 1
+    if d=$(find_disc); then chosen=$d; return 0; fi
+    chosen=$(WINEPREFIX=$gamedata/.import/dialog-prefix "$wine" winepath -u "$f" 2>/dev/null)
+  else
+    echo "anno1404: $text" >&2
+    echo "anno1404: danach: anno1404 import PFAD-ZUR-ISO" >&2
+    return 1
+  fi
+  [[ -n $chosen ]]
+}
+
+progress() { # zeigt während der Laufzeit von PID $1 einen Hinweis
+  local pid=$1 text=$2 dpid=""
+  echo "anno1404: $text" >&2
+  if have_gui && command -v zenity >/dev/null 2>&1; then
+    { while kill -0 "$pid" 2>/dev/null; do echo "# $text"; sleep 1; done; echo 100; } |
+      zenity --progress --pulsate --auto-close --no-cancel --title "ANNO 1404" --text "$text" 2>/dev/null || true
+  elif have_gui && ! command -v kdialog >/dev/null 2>&1; then
+    # Wine-Hinweisfenster, das nach dem Setup wieder geschlossen wird
+    wine_vbs "CreateObject(\"WScript.Shell\").Popup $(vbs_str "$text"), 0, \"ANNO 1404\", 64" >/dev/null 2>&1 &
+    dpid=$!
+  fi
+  local rc=0; wait "$pid" || rc=$?
+  if [[ -n $dpid ]]; then
+    WINEPREFIX=$gamedata/.import/dialog-prefix "$wineserver" -k 2>/dev/null || true
+    wait "$dpid" 2>/dev/null || true
+  fi
+  return $rc
+}
+
+# Fertige Spieldaten aus einem Ordner mit game/ und redist/ übernehmen
+# (z. B. ein früherer Nix-Payload) – ohne Setup.
+copy_payload() {
+  local src=$1 dst=$2
+  mkdir -p "$dst"
+  cp -r --no-preserve=mode,ownership "$src/game" "$src/redist" "$dst/"
+  chmod -R u+w "$dst"
+}
+
+# Original-Setup unbeaufsichtigt in einem Wegwerf-Prefix ausführen; Ergebnis
+# (game/, redist/, icons/) landet in $2.
+run_setup() (
+  local src=$1 out=$2 tmp=$3 l letter="" stamp
+  export WINEPREFIX=$tmp/prefix WINEDEBUG=-all
+  # winemenubuilder bleibt an (liefert die Icons), schreibt aber nur in tmp/.
+  export WINEDLLOVERRIDES='mscoree=;mshtml='
+  export XDG_DATA_HOME=$tmp/xdg-data XDG_CONFIG_HOME=$tmp/xdg-config
+  mkdir -p "$WINEPREFIX" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+  "$wine" wineboot -i >/dev/null 2>&1; "$wineserver" -w
+  # Laufwerksbuchstaben der Quelle suchen (Wine bindet eingehängte Medien
+  # selbst ein), sonst einen freien Buchstaben anlegen.
+  for l in "$WINEPREFIX"/dosdevices/?:; do
+    [[ $(readlink -f "$l") == "$(readlink -f "$src")" ]] && { letter=$(basename "$l"); break; }
+  done
+  if [[ -z $letter ]]; then
+    for l in r s t u v w x y; do
+      [[ -e $WINEPREFIX/dosdevices/$l: ]] || { ln -s "$(readlink -f "$src")" "$WINEPREFIX/dosdevices/$l:"; letter=$l:; break; }
+    done
+  fi
+  stamp=$tmp/stamp; touch "$stamp"; sleep 1
+  cp "$data/setup.iss" "$WINEPREFIX/drive_c/setup.iss"
+  "$wine" "${letter^^}\setup.exe" /s '/f1C:\setup.iss' '/f2C:\setup.log' >/dev/null 2>&1 || true
+  "$wineserver" -w
+  if ! tr -d '\r' < "$WINEPREFIX/drive_c/setup.log" 2>/dev/null | grep -qx 'ResultCode=0'; then
+    echo "anno1404: Setup fehlgeschlagen (siehe $WINEPREFIX/drive_c/setup.log)" >&2; exit 1
+  fi
+  mkdir -p "$out/redist/system32" "$out/redist/syswow64"
+  mv "$WINEPREFIX/drive_c/Program Files (x86)/Ubisoft/Related Designs/ANNO 1404 - Königsedition" "$out/game"
+  for l in system32 syswow64; do
+    find "$WINEPREFIX/drive_c/windows/$l" -maxdepth 1 -iname '*.dll' -newer "$stamp" -exec cp {} "$out/redist/$l/" \;
+  done
+  true
+)
+
+# icoutils (wrestool, icotool): vom System oder – im AppImage – mitgeliefert
+# samt eigenem Lader, damit sie auf jeder Distribution laufen.
+icotools() { # WERKZEUG ARGUMENTE…
+  local tool=$1; shift
+  local b=$root/lib/anno1404/icoutils
+  if command -v "$tool" >/dev/null 2>&1; then "$tool" "$@"
+  elif [[ -x $b/ld-linux-x86-64.so.2 ]]; then "$b/ld-linux-x86-64.so.2" --library-path "$b" "$b/$tool" "$@"
+  else return 127; fi
+}
+
+# Icons aus Addon.exe (Verzeichnis $1/game) nach $1/icons/<Größe>.png
+extract_icons() {
+  local dir=$1 t png sz
+  t=$(mktemp -d)
+  if icotools wrestool -x -t14 "$dir/game/Addon.exe" > "$t/addon.ico" 2>/dev/null &&
+     icotools icotool -x -o "$t" "$t/addon.ico" 2>/dev/null; then
+    mkdir -p "$dir/icons"
+    # addon_<n>_<B>x<H>x<Tiefe>.png – je Größe die größte Farbtiefe
+    for png in $(ls "$t"/addon_*.png | sort -t x -k3 -n); do
+      sz=$(basename "$png" | sed -E 's/^addon_[0-9]+_([0-9]+x[0-9]+)x[0-9]+\.png$/\1/')
+      cp "$png" "$dir/icons/$sz.png"
+    done
+  else
+    echo "anno1404: icoutils nicht gefunden – Startmenü-Eintrag bleibt ohne Icon" >&2
+  fi
+  rm -rf "$t"
+}
+
+# anno1404 import [QUELLE]
+import_game() {
+  local src=${1:-} dir tmp=$gamedata/.import out avail
+  trap import_cleanup EXIT
+  if [[ -z $src ]]; then choose_source || { echo "anno1404: abgebrochen." >&2; return 1; }; src=$chosen; fi
+  resolve_source "$src" || return 1
+  dir=$srcdir
+  mkdir -p "$gamedata"
+  avail=$(df -Pk "$gamedata" | awk 'NR==2{print $4}')
+  if (( avail < 5000000 )); then
+    say "Zu wenig Platz in $gamedata: Es werden ca. 5 GB benötigt (frei: $((avail/1024/1024)) GB)."; return 1
+  fi
+  rm -rf "$tmp/out" "$tmp/prefix" "$tmp/xdg-data" "$tmp/xdg-config"; mkdir -p "$tmp"; out=$tmp/out
+  if [[ -f $dir/game/Addon.exe && -d $dir/redist ]]; then
+    echo "anno1404: übernehme vorhandene Spieldaten aus $dir" >&2
+    copy_payload "$dir" "$out"
+  elif is_game_disc "$dir"; then
+    run_setup "$dir" "$out" "$tmp" &
+    progress $! "Spieldaten werden von der DVD installiert … (einige Minuten)" || { import_cleanup; return 1; }
+  else
+    say "In $dir liegt keine ANNO-1404-Königsedition-DVD (setup.exe/data2.cab fehlen)."; return 1
+  fi
+  import_cleanup
+  echo "anno1404: prüfe Dateien …" >&2
+  if ! (cd "$out" && sha256sum -c --quiet "$data/anno1404-files.sha256" >&2); then
+    say "Die eingelesenen Dateien stimmen nicht mit der erwarteten Königsedition (Version 1.2) überein.
+Beschädigte DVD oder andere Version? Details im Terminal."
+    return 1
+  fi
+  extract_icons "$out"
+  rm -rf "$gamedata/game" "$gamedata/redist" "$gamedata/icons"
+  mv "$out/game" "$out/redist" "$gamedata/"
+  [[ -d $out/icons ]] && mv "$out/icons" "$gamedata/"
+  rm -rf "$tmp"
+  date -Is > "$gamedata/.import-complete"
+  gamesrc=$gamedata
+  install_icons
+  # Prefix verweist ab jetzt auf die eingelesenen Daten; DirectX-DLLs nachziehen,
+  # falls das Prefix schon existiert.
+  if [[ -f $marker ]]; then
+    for d in system32 syswow64; do
+      cp -f "$gamedata/redist/$d/"*.dll "$prefix/drive_c/windows/$d/" 2>/dev/null || true
+    done
+  fi
+  echo "anno1404: Spieldaten eingelesen nach $gamedata" >&2
 }
 
 # Das portable Wine im AppImage nutzt die Bibliotheken des Systems. Fehlen sie
@@ -326,6 +623,11 @@ check_host_libs() {
 run_game() {
   local exe=$1; shift
   check_host_libs
+  if ! game_ready; then
+    import_game || exit 1
+    say "Die Spieldaten sind eingelesen. Die DVD wird nicht mehr benötigt."
+  fi
+  ensure_icons
   ensure_prefix
   apply_savedir
   setup_renderer
@@ -339,6 +641,9 @@ Aufruf: anno1404 [BEFEHL] [ARGUMENTE…]
 
   (ohne)              ANNO 1404 – Venedig starten (Hauptspiel der Königsedition)
   original            ANNO 1404 ohne Venedig-Addon starten (Anno4.exe)
+  import [QUELLE]     Spieldaten einlesen (geschieht beim ersten Start automatisch).
+                      QUELLE: .iso-Abbild, eingehängte DVD (Ordner) oder
+                      Laufwerk (/dev/sr0); ohne Angabe wird gesucht bzw. gefragt.
   winecfg             Wine-Einstellungen für das Prefix öffnen
   renderer [auto|dxvk|wined3d]
                       Direct3D-Renderer anzeigen bzw. dauerhaft festlegen.
@@ -372,6 +677,7 @@ case $cmd in
   ""|venedig) run_game Addon.exe "$@" ;;
   original)   run_game Anno4.exe "$@" ;;
   winecfg)    ensure_prefix; exec "$wine" winecfg ;;
+  import)     check_host_libs; import_game "$@" ;;
   backup-activation)
     [[ $# -eq 1 ]] || { usage >&2; exit 2; }
     src=$prefix/drive_c/ProgramData/Solidshield
@@ -425,6 +731,8 @@ case $cmd in
     ;;
   info)
     choose_renderer
+    if game_ready; then gstate="eingelesen ($gamesrc)"; else gstate="noch nicht eingelesen (anno1404 import)"; fi
+    printf 'Spiel:    %s\n' "$gstate"
     printf 'Daten:    %s\nWine:     %s (%s)\nPrefix:   %s\nRenderer: %s (%s)\nSpielstände: %s\nKonfig:   %s\n' "$data" "$wine" "$("$wine" --version 2>/dev/null || echo ?)" "$prefix" "$renderer" "$renderer_why" "$(docs_dir)/ANNO 1404 Venedig/Savegames" "$conffile"
     ;;
   help|-h|--help) usage ;;

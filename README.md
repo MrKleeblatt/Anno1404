@@ -1,14 +1,12 @@
 # ANNO 1404 – Königsedition unter Linux (Wine)
 
-Paketierung der eigenen Spiel-DVD als **AppImage**, **Debian-Paket** und
-**Nix-Paket** aus einer `flake.nix`. Das Repository enthält **keine**
-Spieldaten. Die gebauten Pakete schon – sie sind nur für den eigenen Gebrauch
-und dürfen nicht weitergegeben werden.
+**AppImage**, **Debian-Paket** und **Nix-Paket** für die eigene DVD der
+Königsedition, gebaut aus einer `flake.nix`. Die Pakete enthalten Wine, DXVK
+und den Starter, aber **keine Spieldaten**: Beim ersten Start wird die DVD –
+eingelegt oder als `.iso`-Abbild – einmalig eingelesen (ca. 4 GB, einige
+Minuten). Danach wird sie nicht mehr gebraucht.
 
 ## Bauen
-
-Die installierten Spieldaten („Payload“) müssen im Nix-Store liegen, siehe
-[Payload erzeugen](#payload-erzeugen).
 
 ```sh
 nix build .#appimage -o result-appimage
@@ -20,8 +18,8 @@ nix build .#anno1404 -o result-nix
 
 | Format | Für | Start |
 |---|---|---|
-| AppImage | übliche x86_64-Distributionen (FUSE, X11, OpenGL) | `./ANNO_1404_….AppImage` – legt beim ersten Start einen Startmenü-Eintrag an |
-| .deb | Debian 12/13, Ubuntu (keine i386-Multiarch) | `sudo apt install ./anno1404-koenigsedition_….deb`, dann Startmenü oder `anno1404` |
+| AppImage (ca. 130 MB) | übliche x86_64-Distributionen (FUSE, X11, OpenGL) | `./ANNO_1404_….AppImage` – legt beim ersten Start einen Startmenü-Eintrag an |
+| .deb (ca. 100 MB) | Debian 12/13, Ubuntu (keine i386-Multiarch) | `sudo apt install ./anno1404-koenigsedition_….deb`, dann Startmenü oder `anno1404` |
 | Nix | NixOS | `nix run .` oder `nix profile install .#anno1404` |
 
 In einer NixOS-Flake-Konfiguration:
@@ -34,12 +32,33 @@ environment.systemPackages = [ inputs.anno1404.packages.x86_64-linux.default ];
 Unter NixOS läuft das AppImage nicht direkt (das portable Wine findet die
 Systembibliotheken nicht); dort das Nix-Paket nehmen.
 
+## DVD einlesen
+
+Beim ersten Start sucht der Starter eine eingelegte DVD. Findet er keine,
+fragt er nach einem `.iso`-Abbild (mit zenity/kdialog, sonst mit einem
+Wine-Dialog). Von Hand:
+
+```sh
+anno1404 import                           # DVD suchen bzw. nachfragen
+anno1404 import anno1404-koenigsedition.iso
+anno1404 import /dev/sr0
+```
+
+Abbilder und DVDs werden per `udisksctl` ohne Root-Rechte eingehängt (ohne
+udisks: selbst einhängen und den Ordner angeben). Dann läuft das
+Original-Setup unbeaufsichtigt mit einer Antwortdatei
+(`launcher/setup.iss`) in einem Wegwerf-Prefix – es gelten die
+Lizenzbedingungen von Ubisoft. Das Ergebnis wird gegen
+`launcher/anno1404-files.sha256` geprüft; eine beschädigte DVD oder eine andere
+Version fällt so auf.
+
 ## Bedienung
 
 ```sh
 anno1404                      # ANNO 1404 Venedig
 anno1404 original             # ohne Addon
-anno1404 info                 # Pfade, Wine-Version, Renderer, Spielstand-Ordner
+anno1404 info                 # Status, Pfade, Wine-Version, Renderer, Spielstände
+anno1404 import [QUELLE]
 anno1404 renderer [auto|dxvk|wined3d]
 anno1404 savedir [ORDNER|default]
 anno1404 desktop [install|remove|off]
@@ -69,6 +88,7 @@ Relativ zum Home-Verzeichnis:
 
 | Was | Ort |
 |---|---|
+| Eingelesene Spieldaten (`game`, `redist`, `icons`; änderbar über `ANNO1404_GAMEDATA`) | `.local/share/anno1404` |
 | Wine-Prefix (alle Varianten gemeinsam, änderbar über `ANNO1404_PREFIX`) | `.local/share/anno1404/prefix` |
 | Einstellungen des Starters | `.config/anno1404/config` |
 | Spielstände | `Documents/ANNO 1404 Venedig/Savegames` |
@@ -82,24 +102,12 @@ Relativ zum Prefix:
 | Spieleinstellungen | `drive_c/users/<Benutzer>/AppData/Roaming/Ubisoft/Anno1404Addon/Config` |
 | DXVK-Logs | `dxvk-logs` |
 
-## Payload erzeugen
+## Antwortdatei neu aufzeichnen
 
-1. DVD bzw. ISO einhängen und in einem frischen Wine-Prefix `setup.exe` mit
-   den Standardpfaden ausführen. Das Spiel danach **nicht** starten.
-2. Zusammenstellen:
-
-   ```
-   anno1404-koenigsedition-payload/
-     game/              installiertes Spielverzeichnis „ANNO 1404 - Königsedition“
-     redist/system32/   vom Setup installierte DirectX-DLLs (64-Bit)
-     redist/syswow64/   dto. (32-Bit)
-   ```
-
-3. In den Store legen und bei abweichendem Hash `flake.nix` anpassen:
-
-   ```sh
-   nix-store --add-fixed --recursive sha256 ./anno1404-koenigsedition-payload
-   ```
+Nur nötig, wenn sich das Setup ändert: in einem frischen Prefix
+`setup.exe /r /f1C:\setup.iss` ausführen, durchklicken (Standard,
+Windows-Firewall abwählen, Grafikanpassung „Nein“) und die Datei nach
+`launcher/setup.iss` kopieren.
 
 ## Fehlersuche
 

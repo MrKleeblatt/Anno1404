@@ -1,10 +1,8 @@
-# Erstellt beim Pushen eines Tags (z. B. v1.3) ein GitHub-Release mit dem
-# Flake als Archiv.
+# Erstellt beim Pushen eines Tags (z. B. v1.3) ein GitHub-Release mit
+# AppImage, Debian-Paket und dem Flake als Archiv.
 #
-# Das .deb und das AppImage werden hier bewusst NICHT gebaut oder angehängt:
-# Sie enthalten die proprietären Spieldaten, die nur lokal im Nix-Store liegen
-# (requireFile) und nicht veröffentlicht werden dürfen. Außerdem sind beide
-# Pakete größer als die 2-GiB-Grenze für Release-Dateien.
+# Die Pakete enthalten keine Spieldaten: Beim ersten Start wird die eigene
+# DVD (oder ein .iso-Abbild davon) eingelesen.
 name: Release
 
 on:
@@ -22,29 +20,31 @@ jobs:
 
       - uses: cachix/install-nix-action@v31
 
-      # Prüft, dass der Flake auswertbar ist und die heruntergeladenen
-      # Bestandteile (portables Wine, DXVK) zu ihren Hashes passen.
-      - name: Flake prüfen
+      - name: Pakete bauen
         run: |
-          nix flake metadata
-          nix build --no-link .#portableWine .#dxvk
-
-      - name: Flake-Archiv erstellen
-        run: |
+          nix build .#appimage -o result-appimage
+          nix build .#deb      -o result-deb
+          nix build .#anno1404 --no-link   # prüft, dass das Nix-Paket baut
+          mkdir dist
+          cp -L result-appimage "dist/ANNO_1404_Koenigsedition-${GITHUB_REF_NAME}-x86_64.AppImage"
+          cp -L result-deb      "dist/$(basename "$(readlink result-deb)" | cut -d- -f2-)"
           git archive --format=tar.gz --prefix="Anno1404-${GITHUB_REF_NAME}/" \
-            -o "Anno1404-${GITHUB_REF_NAME}-flake.tar.gz" "$GITHUB_REF_NAME"
+            -o "dist/Anno1404-${GITHUB_REF_NAME}-flake.tar.gz" "$GITHUB_REF_NAME"
+          chmod 644 dist/*
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          ls -la dist
 
       - name: Release erstellen
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          Enthält nur den Flake (Starter, Paketbeschreibungen). Spieldaten sind
-          nicht enthalten. AppImage, .deb und Nix-Paket werden lokal aus der
-          eigenen DVD gebaut, siehe README.
+          Enthält keine Spieldaten. Beim ersten Start wird die eigene DVD von
+          ANNO 1404 – Königsedition (oder ein .iso-Abbild davon) einmalig
+          eingelesen. Details siehe README.
           EOF
           gh release create "$GITHUB_REF_NAME" \
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md \
-            "Anno1404-${GITHUB_REF_NAME}-flake.tar.gz"
+            dist/*
