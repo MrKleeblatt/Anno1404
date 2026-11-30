@@ -12,16 +12,29 @@
       version = "1.2";
 
 
+      # Natives Nix-Paket, gebaut mit dem übergebenen nixpkgs (dessen Wine).
+      mkAnno1404 = p: p.callPackage ./nix/anno1404.nix {
+        inherit version;
+        common = p.callPackage ./nix/common.nix { inherit version; };
+        dxvk = p.callPackage ./nix/dxvk.nix { };
+        wine = p.wineWow64Packages.stable;
+      };
+
       common = pkgs.callPackage ./nix/common.nix { inherit version; };
       portableWine = pkgs.callPackage ./nix/portable-wine.nix { };
       dxvk = pkgs.callPackage ./nix/dxvk.nix { };
     in
     {
+      # Overlay für NixOS/Home Manager: stellt pkgs.anno1404 bereit, gebaut
+      # gegen das nixpkgs der eigenen Konfiguration (eigenes Wine, kein zweites
+      # nixpkgs im Store). Wer genau das getestete Wine will, nimmt stattdessen
+      # packages.x86_64-linux.anno1404.
+      overlays.default = final: prev: {
+        anno1404 = mkAnno1404 final;
+      };
+
       packages.${system} = rec {
-        anno1404 = pkgs.callPackage ./nix/anno1404.nix {
-          inherit common dxvk version;
-          wine = pkgs.wineWow64Packages.stable;
-        };
+        anno1404 = mkAnno1404 pkgs;
         appimage = pkgs.callPackage ./nix/appimage.nix {
           inherit common portableWine dxvk version;
         };

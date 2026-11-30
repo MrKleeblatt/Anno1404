@@ -43,12 +43,31 @@ zeigt die Seite des Repositorys an.
 
 ### NixOS
 
-In einer NixOS-Flake-Konfiguration:
+In einer NixOS-Flake-Konfiguration, am einfachsten über das Overlay:
 
 ```nix
-inputs.anno1404.url = "github:MrKleeblatt/Anno1404";
-environment.systemPackages = [ inputs.anno1404.packages.x86_64-linux.default ];
+{
+  inputs.anno1404.url = "github:MrKleeblatt/Anno1404";
+
+  outputs = { nixpkgs, anno1404, ... }: {
+    nixosConfigurations.meinrechner = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        ({ pkgs, ... }: {
+          nixpkgs.overlays = [ anno1404.overlays.default ];
+          environment.systemPackages = [ pkgs.anno1404 ];
+        })
+      ];
+    };
+  };
+}
 ```
+
+Das Overlay baut das Paket mit dem nixpkgs der eigenen Konfiguration, also
+mit deren Wine. Wer genau das hier getestete Wine (11.0) möchte, nimmt
+stattdessen das fertige Paket:
+`environment.systemPackages = [ inputs.anno1404.packages.x86_64-linux.default ];`
 
 Unter NixOS läuft das AppImage nicht direkt (das portable Wine findet die
 Systembibliotheken nicht); dort das Nix-Paket nehmen.
