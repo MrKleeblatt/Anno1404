@@ -226,6 +226,12 @@ Einmalige Einrichtung:
 
 Ohne das Secret entsteht nur das Release, das APT-Repository wird übersprungen.
 
+Die Version des .deb kommt aus dem Tag (`v1.7` → `1.7`); der Workflow übergibt
+ihn als `ANNO1404_RELEASE` an `nix build --impure .#deb`. Lokal gebaute Pakete
+heißen `0~dev.<Commit-Zeit>` und sind damit älter als jedes Release. Tags
+müssen also nur aufsteigend vergeben werden, in `nix/deb.nix` ist nichts mehr
+von Hand zu erhöhen.
+
 ## Lizenzen
 
 Starter und Paketbeschreibungen: MIT. Die Pakete enthalten Wine (LGPL 2.1+,

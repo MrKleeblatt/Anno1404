@@ -1,10 +1,9 @@
 # Debian-Paket (amd64) mit portablem Wine unter /opt/anno1404. Enthält keine
 # Spieldaten; die DVD wird beim ersten Start eingelesen.
 { lib, stdenvNoCC, writeText, gnutar, xz
-, common, portableWine, dxvk, version }:
+, common, portableWine, dxvk, debVersion }:
 
 let
-  debVersion = "${version}-4";
   depends = lib.concatStringsSep ", " [
     "bash" "diffutils" "findutils" "util-linux" "icoutils" "hicolor-icon-theme"
     "libc6 (>= 2.31)"
@@ -51,7 +50,8 @@ let
   '';
 in
 stdenvNoCC.mkDerivation {
-  name = "anno1404-koenigsedition_${debVersion}_amd64.deb";
+  # "~" ist in Nix-Store-Namen nicht erlaubt; die Version im Paket behält es
+  name = "anno1404-koenigsedition_${lib.replaceStrings [ "~" ] [ "-" ] debVersion}_amd64.deb";
   dontUnpack = true;
   nativeBuildInputs = [ gnutar xz ];
 

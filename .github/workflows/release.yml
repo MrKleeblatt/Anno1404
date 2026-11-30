@@ -32,7 +32,12 @@ jobs:
       - name: Pakete bauen
         run: |
           nix build .#appimage -o result-appimage
-          nix build .#deb      -o result-deb
+          # .deb-Version aus dem Tag (v1.7 → 1.7), daher --impure
+          ANNO1404_RELEASE="$GITHUB_REF_NAME" nix build --impure .#deb -o result-deb
+          debver=$(dpkg-deb -f result-deb Version)
+          if [ "$debver" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::.deb-Version $debver passt nicht zum Tag $GITHUB_REF_NAME"; exit 1
+          fi
           nix build .#anno1404 --no-link   # prüft, dass das Nix-Paket baut
           mkdir dist
           cp -L result-appimage "dist/ANNO_1404_Koenigsedition-${GITHUB_REF_NAME}-x86_64.AppImage"

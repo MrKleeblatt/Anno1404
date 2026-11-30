@@ -9,7 +9,19 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      version = "1.2";
+      version = "1.2"; # Spielversion der Königsedition
+
+      # Paketversion des .deb: aus dem Release-Tag, den der Workflow als
+      # ANNO1404_RELEASE übergibt (v1.7 → 1.7; braucht nix build --impure).
+      # Lokale Builds ohne Tag: 0~dev.<Commit-Zeit> – niedriger als jedes Release.
+      debVersion =
+        let
+          tag = builtins.getEnv "ANNO1404_RELEASE";
+          v = pkgs.lib.removePrefix "v" tag;
+        in
+        if tag == "" then "0~dev.${self.lastModifiedDate or "0"}"
+        else if builtins.match "[0-9][0-9A-Za-z.+~]*" v != null then v
+        else throw "ANNO1404_RELEASE='${tag}' ist kein gültiger Versions-Tag (erwartet z. B. v1.7)";
 
 
       # Natives Nix-Paket, gebaut mit dem übergebenen nixpkgs (dessen Wine).
@@ -39,7 +51,7 @@
           inherit common portableWine dxvk version;
         };
         deb = pkgs.callPackage ./nix/deb.nix {
-          inherit common portableWine dxvk version;
+          inherit common portableWine dxvk debVersion;
         };
         inherit portableWine dxvk;
         default = anno1404;
