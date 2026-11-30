@@ -34,20 +34,21 @@
 
       common = pkgs.callPackage ./nix/common.nix { inherit payload version; };
       portableWine = pkgs.callPackage ./nix/portable-wine.nix { };
+      dxvk = pkgs.callPackage ./nix/dxvk.nix { };
     in
     {
       packages.${system} = rec {
         anno1404 = pkgs.callPackage ./nix/anno1404.nix {
-          inherit common payload version;
+          inherit common payload dxvk version;
           wine = pkgs.wineWow64Packages.stable;
         };
         appimage = pkgs.callPackage ./nix/appimage.nix {
-          inherit common payload portableWine version;
+          inherit common payload portableWine dxvk version;
         };
         deb = pkgs.callPackage ./nix/deb.nix {
-          inherit common payload portableWine version;
+          inherit common payload portableWine dxvk version;
         };
-        inherit portableWine;
+        inherit portableWine dxvk;
         default = anno1404;
       };
 

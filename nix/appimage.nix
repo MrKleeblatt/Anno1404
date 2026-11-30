@@ -4,11 +4,12 @@
 #
 # Layout im Image:
 #   AppRun, anno1404.desktop, anno1404.png, .DirIcon, anno1404.reg
+#   dxvk/x32/                   (DXVK, wird bei Bedarf ins Prefix kopiert)
 #   usr/bin/anno1404            (gemeinsamer Starter)
 #   usr/lib/anno1404/wine/      (portables Wine)
 #   game/, redist/              (direkt aus dem Payload im Store)
 { lib, stdenvNoCC, fetchurl, writeText, squashfsTools
-, common, payload, portableWine, version }:
+, common, payload, portableWine, dxvk, version }:
 
 let
   runtime = fetchurl {
@@ -36,6 +37,7 @@ stdenvNoCC.mkDerivation {
     cp ${common}/bin/anno1404 appdir/usr/bin/anno1404
     cp -a ${portableWine} appdir/usr/lib/anno1404/wine
     cp ${common}/share/anno1404/anno1404.reg appdir/anno1404.reg
+    cp -r ${dxvk} appdir/dxvk
     cp ${common}/share/applications/anno1404.desktop appdir/anno1404.desktop
     cp ${common}/share/icons/hicolor/256x256/apps/anno1404.png appdir/anno1404.png
     ln -s anno1404.png appdir/.DirIcon
@@ -53,7 +55,7 @@ stdenvNoCC.mkDerivation {
 
     offset=$(stat -c %s ${runtime})
     mksquashfs appdir/AppRun appdir/anno1404.desktop appdir/anno1404.png \
-      appdir/.DirIcon appdir/anno1404.reg appdir/usr \
+      appdir/.DirIcon appdir/anno1404.reg appdir/dxvk appdir/usr \
       ${payload}/game ${payload}/redist \
       $out -offset "$offset" -noappend \
       -comp zstd -Xcompression-level 9 -b 1M \

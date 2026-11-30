@@ -15,6 +15,7 @@ launcher/anno1404.desktop
 nix/common.nix          Starter + Registry (UTF-16) + Icons aus Addon.exe
 nix/anno1404.nix        Nix-Paket (Wine 11.0 aus nixpkgs)
 nix/portable-wine.nix   portables Wine 11.0 wow64 (Kron4ek) für AppImage/.deb
+nix/dxvk.nix            DXVK 3.1.1 (32-Bit-DLLs) für alle drei Formate
 nix/appimage.nix        AppImage (Typ-2-Runtime + SquashFS/zstd)
 nix/deb.nix             Debian-Paket (/opt/anno1404, /usr/games/anno1404)
 ```
@@ -35,11 +36,12 @@ Wo die veränderlichen Dateien liegen:
 
 | Was | Ort |
 |---|---|
-| Spielstände | `~/Documents/ANNO 1404 Venedig/Savegames/` (Wine verlinkt „Dokumente“ auf das echte `~/Documents`) |
+| Spielstände | `~/Documents/ANNO 1404 Venedig/Savegames/` (Wine verlinkt „Dokumente“ auf das echte `~/Documents`); änderbar, siehe [Spielstand-Ordner](#spielstand-ordner) |
 | Screenshots | `~/Documents/Anno 1404/Screenshots/` (sobald welche gemacht werden) |
 | Spielerprofile, Erfolge | `<prefix>/drive_c/users/$USER/AppData/Roaming/Ubisoft/Anno1404/Profiles/` |
 | Grafik-/Spieleinstellungen, Shader-Cache | `<prefix>/drive_c/users/$USER/AppData/Roaming/Ubisoft/Anno1404Addon/Config/` |
 | Aktivierung | `<prefix>/drive_c/ProgramData/Solidshield/` |
+| Einstellungen des Starters (Renderer, Spielstand-Ordner, Desktop-Eintrag) | `~/.config/anno1404/config` |
 | Registry (u. a. gewähltes Profil) | `<prefix>/user.reg`, `<prefix>/system.reg` |
 
 Die Spielstände überleben damit auch ein Löschen des Prefix.
@@ -70,6 +72,12 @@ chmod +x ANNO_1404_Koenigsedition-1.2-x86_64.AppImage
 ./ANNO_1404_Koenigsedition-1.2-x86_64.AppImage help
 ```
 
+Beim ersten Spielstart legt das AppImage selbst einen **Startmenü-Eintrag**
+an (`~/.local/share/applications/anno1404.desktop`, mit den Zusatzaktionen
+„ohne Venedig“ und „Wine-Einstellungen“). Wird das AppImage verschoben, zieht
+der nächste Start den Eintrag nach. Abschalten mit `… desktop off`, von Hand
+anlegen mit `… desktop install`.
+
 Ohne FUSE: `--appimage-extract-and-run` anhängen. Das AppImage nutzt die
 Bibliotheken des Systems (X11, OpenGL/Mesa, Freetype, ALSA/Pulse, **GnuTLS**);
 auf üblichen Desktop-Distributionen ist das alles vorhanden.
@@ -91,8 +99,13 @@ anno1404            # oder über das Startmenü
 
 ```sh
 nix run .                      # direkt starten
-nix profile install .#anno1404 # ins Benutzerprofil
+nix profile install .#anno1404 # ins Benutzerprofil (inkl. Startmenü-Eintrag)
 ```
+
+Das .deb und das installierte Nix-Paket bringen den Startmenü-Eintrag selbst
+mit. Wer das Nix-Paket nur per `nix run`/`result-nix` nutzt, kann mit
+`anno1404 desktop install` einen Eintrag anlegen; der zeigt dann aber auf
+einen Store-Pfad, der bei Updates ungültig wird.
 
 oder in einer NixOS-Flake-Konfiguration:
 
@@ -101,6 +114,56 @@ inputs.anno1404.url = "git+file:///home/mrkleeblatt/Projects/anno1404";
 # …
 environment.systemPackages = [ inputs.anno1404.packages.x86_64-linux.default ];
 ```
+
+## Grafik: DXVK oder wined3d
+
+Alle drei Pakete enthalten **DXVK** (Direct3D über Vulkan). Der Starter wählt
+den Renderer beim Start anhand der Grafikkarte (`/sys/class/drm`):
+
+| Grafikkarte | Renderer |
+|---|---|
+| AMD mit `amdgpu`, NVIDIA mit proprietärem Treiber ≥ 510, Intel ab Skylake bzw. mit `xe` | **DXVK** |
+| Intel Gen7/Gen8 (Ivy Bridge, Haswell, Broadwell, Bay Trail, Cherry View), `nouveau`, `radeon`, virtuelle GPUs | **wined3d** (OpenGL) |
+
+DXVK braucht Vulkan 1.3. Ohne passende GPU beendet sich das Spiel sofort
+(getestet auf der Intel HD 4000: „Device does not support Vulkan 1.3“).
+
+```sh
+anno1404 renderer              # aktuelle Wahl und Grund anzeigen
+anno1404 renderer dxvk         # dauerhaft festlegen (~/.config/anno1404/config)
+anno1404 renderer wined3d
+anno1404 renderer auto         # wieder automatisch
+ANNO1404_DXVK=1 anno1404       # nur für diesen Start (0 = wined3d)
+```
+
+Die DXVK-DLLs werden nach `syswow64` des Prefix kopiert; bei wined3d erzwingt
+der Starter Wines eigene DLLs, so dass man beliebig wechseln kann. DXVK-Logs
+landen in `<prefix>/dxvk-logs/`, der Shader-Cache in `<prefix>/drive_c/users/$USER/AppData/Local/`.
+Für Debian ohne DXVK-fähige Treiber: `sudo apt install mesa-vulkan-drivers`
+(AMD/Intel) bzw. den NVIDIA-Treiber.
+
+## Spielstand-Ordner
+
+```sh
+anno1404 savedir                       # aktuellen Ort anzeigen
+anno1404 savedir ~/Nextcloud/Anno1404  # festlegen
+anno1404 savedir default               # zurück zu ~/Documents
+ANNO1404_SAVEDIR=/pfad anno1404        # nur für diesen Start
+```
+
+Das Spiel legt seine Daten im Windows-Ordner „Dokumente“ ab. Der Starter lenkt
+diesen Ordner für das Prefix über die Registry um (`Shell Folders\Personal`).
+Im gewählten Ordner landen dann:
+
+```
+<Ordner>/ANNO 1404 Venedig/Savegames/   Spielstände (Venedig)
+<Ordner>/ANNO 1404…/                    ggf. weitere Ordner (Original ohne Addon, Screenshots)
+```
+
+Beim Umstellen mit `anno1404 savedir` werden vorhandene `ANNO 1404*`-Ordner
+vom alten an den neuen Ort **verschoben**. Liegt dort schon ein Ordner gleichen
+Namens, bleibt der alte unangetastet. Spielerprofile und Erfolge bleiben im
+Prefix.
 
 ## Aktivierung (Tagès/Solidshield)
 
@@ -152,5 +215,6 @@ werden soll:
 * Pfade/Version prüfen: `anno1404 info`
 * Testweise ein frisches Prefix: `ANNO1404_PREFIX=/tmp/anno-test anno1404`
   (verlangt dann eine neue Aktivierung – nur abbrechen, wenn nur getestet wird)
-* Grafik: Standard ist Wines OpenGL-Direct3D (wined3d); auf der getesteten
-  Intel-HD-4000 läuft das gut. DXVK ist nicht eingerichtet.
+* Grafik: `anno1404 info` zeigt den gewählten Renderer. Startet das Spiel mit
+  DXVK nicht, `<prefix>/dxvk-logs/Addon_dxgi.log` ansehen und testweise
+  `ANNO1404_DXVK=0` probieren (siehe [Grafik](#grafik-dxvk-oder-wined3d)).

@@ -36,6 +36,7 @@ gamedir_win='C:\Program Files (x86)\Ubisoft\Related Designs\ANNO 1404 - Königse
 gamedir=$prefix/drive_c/Program\ Files\ \(x86\)/Ubisoft/Related\ Designs/ANNO\ 1404\ -\ Königsedition
 
 export WINEPREFIX=$prefix
+winuser=${USER:-$(id -un)}
 export WINEDEBUG=${WINEDEBUG:--all}
 export WINEDLLOVERRIDES=${WINEDLLOVERRIDES:-winemenubuilder.exe=d;mscoree=;mshtml=}
 # Der Spielpfad enthält ein "ö": Wine braucht eine UTF-8-Locale, um ihn korrekt
@@ -44,6 +45,226 @@ case "$(locale charmap 2>/dev/null || true)" in
   UTF-8) ;;
   *) export LC_CTYPE=C.UTF-8 ;;
 esac
+
+# --- Einstellungen: ~/.config/anno1404/config, Zeilen "schlüssel=wert" -------
+conffile=${XDG_CONFIG_HOME:-$HOME/.config}/anno1404/config
+
+conf_get() { # SCHLÜSSEL → Wert (leer, wenn nicht gesetzt)
+  [[ -r $conffile ]] || return 0
+  local line
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == "$1="* ]] && { printf '%s\n' "${line#*=}"; return 0; }
+  done < "$conffile"
+}
+
+conf_set() { # SCHLÜSSEL [WERT] – ohne WERT wird der Schlüssel entfernt
+  mkdir -p "$(dirname "$conffile")"
+  local tmp; tmp=$(mktemp "$conffile.XXXXXX")
+  if [[ -r $conffile ]]; then grep -v "^$1=" "$conffile" > "$tmp" || true; fi
+  if [[ $# -ge 2 ]]; then printf '%s=%s\n' "$1" "$2" >> "$tmp"; fi
+  mv "$tmp" "$conffile"
+}
+
+# --- Direct3D-Renderer: DXVK (Vulkan) oder wined3d (OpenGL) -----------------
+# Wahl: $ANNO1404_DXVK (auto|1|0), sonst "renderer=" aus der Konfiguration
+# ("anno1404 renderer …"), sonst auto (Erkennung über die Grafikkarte).
+dxvkdir=${ANNO1404_DXVK_DIR:-$data/dxvk}
+dxvk_dlls=(d3d8 d3d9 d3d10core d3d11 dxgi)
+
+# Gibt "dxvk GRUND" oder "wined3d GRUND" aus.
+detect_renderer() {
+  local c dev drv vendor id ver
+  for c in /sys/class/drm/card*; do
+    [[ $c =~ /card[0-9]+$ && -r $c/device/vendor ]] || continue
+    dev=$c/device
+    drv=$(basename "$(readlink -f "$dev/driver" 2>/dev/null)")
+    vendor=$(<"$dev/vendor"); id=$(( $(<"$dev/device") ))
+    case $drv in
+      amdgpu) echo "dxvk AMD-GPU (amdgpu)"; return ;;
+      xe)     echo "dxvk Intel-GPU (xe)"; return ;;
+      nvidia)
+        # DXVK braucht Vulkan 1.3; die Legacy-Treiber (≤ 470, Kepler) können das nicht.
+        ver=$(cat /sys/module/nvidia/version 2>/dev/null || echo 0)
+        if (( ${ver%%.*} >= 510 )); then echo "dxvk NVIDIA-GPU (Treiber $ver)"; return; fi ;;
+      i915)
+        # Gen7/Gen8 (Ivy Bridge, Haswell, Broadwell, Bay Trail, Cherry View)
+        # haben in Mesa nur unvollständiges Vulkan (hasvk) → wined3d.
+        if (( id >= 0x1900 && !(id >= 0x22b0 && id <= 0x22b3) )); then
+          echo "dxvk Intel-GPU ab Skylake ($(printf '%04x' "$id"))"; return
+        fi ;;
+    esac
+  done
+  echo "wined3d keine Grafikkarte mit ausreichender Vulkan-Unterstützung erkannt"
+}
+
+# Setzt $renderer (dxvk|wined3d) und $renderer_why.
+choose_renderer() {
+  local mode=${ANNO1404_DXVK:-}
+  local src="ANNO1404_DXVK=$mode"
+  if [[ -z $mode ]]; then mode=$(conf_get renderer); src="gespeichert in $conffile"; fi
+  case ${mode:-auto} in
+    1|dxvk|on|yes)     renderer=dxvk;    renderer_why="erzwungen ($src)" ;;
+    0|wined3d|off|no)  renderer=wined3d; renderer_why="erzwungen ($src)" ;;
+    auto)              read -r renderer renderer_why < <(detect_renderer)
+                       renderer_why="automatisch: $renderer_why" ;;
+    *) echo "anno1404: unbekannte Renderer-Wahl '$mode' (auto|dxvk|wined3d)" >&2; exit 2 ;;
+  esac
+  if [[ $renderer == dxvk && ! -d $dxvkdir/x32 ]]; then
+    echo "anno1404: DXVK nicht gefunden ($dxvkdir), nehme wined3d" >&2
+    renderer=wined3d; renderer_why="DXVK fehlt im Paket"
+  fi
+}
+
+setup_renderer() {
+  choose_renderer
+  local list; list=$(IFS=,; echo "${dxvk_dlls[*]}")
+  if [[ $renderer == dxvk ]]; then
+    # Das Spiel ist 32-Bit → DLLs nach syswow64. Bei jedem Start abgleichen,
+    # weil ein Wine-Update die Dateien durch eigene Platzhalter ersetzt.
+    local d f=$prefix/drive_c/windows/syswow64
+    for d in "${dxvk_dlls[@]}"; do
+      if ! cmp -s "$dxvkdir/x32/$d.dll" "$f/$d.dll"; then
+        rm -f "$f/$d.dll"; cp "$dxvkdir/x32/$d.dll" "$f/$d.dll"; chmod u+w "$f/$d.dll"
+      fi
+    done
+    export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;$list=n,b"
+    # Spielverzeichnis ist schreibgeschützt → DXVK-Logs ins Prefix.
+    export DXVK_LOG_PATH=${DXVK_LOG_PATH:-$prefix/dxvk-logs}
+    mkdir -p "$DXVK_LOG_PATH"
+  else
+    # Wines eigene Implementierung, auch wenn DXVK-Dateien im Prefix liegen.
+    export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;$list=b"
+  fi
+  echo "anno1404: Renderer $renderer ($renderer_why)" >&2
+}
+
+# --- Ordner für Spielstände -------------------------------------------------
+# Das Spiel legt Spielstände, Screenshots usw. im Windows-Ordner "Dokumente"
+# ab ("ANNO 1404 Venedig/Savegames", "ANNO 1404/…"). Diesen Ordner lenken wir
+# über die Registry (Shell Folders → Personal) auf den gewünschten Pfad um.
+# Ohne Einstellung bleibt es bei Wines Standard (= ~/Documents bzw. XDG).
+shellkey='HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer'
+savestate=$prefix/.anno1404-savedir
+
+expand_home() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+
+# Unix-Pfad, den das Spiel als "Dokumente" sieht.
+docs_dir() {
+  local want=${ANNO1404_SAVEDIR:-$(conf_get savedir)}
+  if [[ -n $want ]]; then readlink -m "$(expand_home "$want")"
+  else readlink -f "$prefix/drive_c/users/$winuser/Documents" 2>/dev/null || echo "$HOME/Documents"; fi
+}
+
+apply_savedir() {
+  local want=${ANNO1404_SAVEDIR:-$(conf_get savedir)} applied=""
+  [[ -n $want ]] && want=$(readlink -m "$(expand_home "$want")")
+  [[ -r $savestate ]] && applied=$(<"$savestate")
+  [[ $want == "$applied" ]] && return 0
+  if [[ -n $want ]]; then
+    mkdir -p "$want"
+    "$wine" reg add "$shellkey\User Shell Folders" /v Personal /t REG_EXPAND_SZ /d "$(unixpath_to_win "$want")" /f >/dev/null
+    "$wine" reg add "$shellkey\Shell Folders"      /v Personal /t REG_SZ        /d "$(unixpath_to_win "$want")" /f >/dev/null
+  else
+    "$wine" reg add "$shellkey\User Shell Folders" /v Personal /t REG_EXPAND_SZ /d '%USERPROFILE%\Documents' /f >/dev/null
+    "$wine" reg add "$shellkey\Shell Folders"      /v Personal /t REG_SZ        /d 'C:\users\'"$winuser"'\Documents' /f >/dev/null
+  fi
+  "$wineserver" -w
+  printf '%s' "$want" > "$savestate"
+}
+
+# Spieldaten-Ordner (ANNO 1404…) von ALT nach NEU verschieben, sofern dort
+# noch nichts gleichen Namens liegt.
+move_gamedocs() {
+  local old=$1 new=$2 d n moved=0
+  [[ -d $old && $(readlink -f "$old") != "$(readlink -f "$new")" ]] || return 0
+  shopt -s nullglob nocaseglob
+  for d in "$old"/anno\ 1404*; do
+    n=$new/$(basename "$d")
+    if [[ -e $n ]]; then
+      echo "  übersprungen (existiert schon): $n" >&2
+    else
+      mv "$d" "$n"; echo "  verschoben: $d → $n"; moved=1
+    fi
+  done
+  shopt -u nullglob nocaseglob
+  [[ $moved == 1 ]] || echo "  (keine vorhandenen Spielstände zu verschieben)"
+}
+
+# --- Desktop-Eintrag ------------------------------------------------------------
+appsdir=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+desktopfile=$appsdir/anno1404.desktop
+iconfile=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/anno1404.png
+
+# Exec-Argument nach Desktop-Entry-Spezifikation quoten.
+desktop_quote() {
+  local s=$1
+  s=${s//\\/\\\\\\\\}; s=${s//\"/\\\\\"}; s=${s//\`/\\\\\`}; s=${s//\$/\\\\\$}; s=${s//%/%%}
+  printf '"%s"' "$s"
+}
+
+# Programm, das der Desktop-Eintrag starten soll.
+launcher_path() {
+  if [[ -n ${APPIMAGE:-} ]]; then echo "$APPIMAGE"
+  elif command -v anno1404 >/dev/null 2>&1; then command -v anno1404
+  elif [[ -n ${ANNO1404_LAUNCHER:-} ]]; then echo "$ANNO1404_LAUNCHER" # Nix-Wrapper
+  else echo "$self"; fi
+}
+
+desktop_install() {
+  local quiet=${1:-} exe icon_src q
+  exe=$(launcher_path); q=$(desktop_quote "$exe")
+  for icon_src in "$data/anno1404.png" "$root/share/icons/hicolor/256x256/apps/anno1404.png" \
+                  /usr/share/icons/hicolor/256x256/apps/anno1404.png; do
+    [[ -r $icon_src ]] && break
+  done
+  mkdir -p "$appsdir" "$(dirname "$iconfile")"
+  [[ -r $icon_src ]] && install -m644 "$icon_src" "$iconfile"
+  cat > "$desktopfile.tmp" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ANNO 1404 – Königsedition
+GenericName=Aufbaustrategie
+Comment=ANNO 1404 mit Venedig-Addon (Wine)
+TryExec=${exe//\\/\\\\}
+Exec=$q
+Icon=$iconfile
+Terminal=false
+Categories=Game;StrategyGame;
+StartupWMClass=addon.exe
+Actions=original;winecfg;
+X-Anno1404-Exec=$exe
+
+[Desktop Action original]
+Name=ANNO 1404 ohne Venedig
+Exec=$q original
+
+[Desktop Action winecfg]
+Name=Wine-Einstellungen
+Exec=$q winecfg
+DESKTOP
+  mv "$desktopfile.tmp" "$desktopfile"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$appsdir" 2>/dev/null || true
+  [[ -n $quiet ]] || echo "Desktop-Eintrag angelegt: $desktopfile (startet $exe)"
+  if [[ -z ${APPIMAGE:-} && $exe == /nix/store/* ]]; then
+    echo "Hinweis: $exe liegt im Nix-Store und ändert sich bei Updates." >&2
+    echo "         Besser: nix profile install …#anno1404 (bringt den Eintrag selbst mit)." >&2
+  fi
+}
+
+desktop_remove() {
+  rm -f "$desktopfile" "$iconfile"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$appsdir" 2>/dev/null || true
+  echo "Desktop-Eintrag entfernt."
+}
+
+# AppImage: Eintrag beim Start automatisch anlegen bzw. nach einem Verschieben
+# des AppImage nachziehen (abschaltbar mit "anno1404 desktop off").
+desktop_auto() {
+  [[ -n ${APPIMAGE:-} && $(conf_get desktop) != off ]] || return 0
+  if ! grep -qxF "X-Anno1404-Exec=$APPIMAGE" "$desktopfile" 2>/dev/null; then
+    desktop_install quiet && echo "anno1404: Desktop-Eintrag angelegt/aktualisiert: $desktopfile" >&2
+  fi
+}
 
 unixpath_to_win() { # /a/b -> Z:\a\b
   local p=${1//\//\\}
@@ -67,6 +288,10 @@ ensure_prefix() {
     "$wineserver" -w
     touch "$marker"
   fi
+  # Aus dem Nix-Store kopierte Wine-Dateien sind schreibgeschützt; ein anderes
+  # Wine-Build (AppImage/.deb ↔ Nix) könnte sie beim Prefix-Update sonst nicht
+  # ersetzen.
+  find "$prefix/drive_c/windows" -type f ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
   # Spielverzeichnis bei jedem Start neu verlinken (beim AppImage ändert sich
   # der Einhängepunkt jedes Mal).
   mkdir -p "$(dirname "$gamedir")"
@@ -77,9 +302,34 @@ ensure_prefix() {
   ln -sfn "$data/game" "$gamedir"
 }
 
+# Das portable Wine im AppImage nutzt die Bibliotheken des Systems. Fehlen sie
+# (typisch: NixOS ohne FHS-Umgebung), beendet sich Wine kommentarlos – daher
+# vorher prüfen und klar melden.
+check_host_libs() {
+  [[ -n ${APPIMAGE:-} ]] || return 0
+  local d IFS=:
+  for d in ${LD_LIBRARY_PATH:-} ${NIX_LD_LIBRARY_PATH:-} /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib64 /lib; do
+    [[ -n $d && -e $d/libfreetype.so.6 ]] && return 0
+  done
+  {
+    echo "anno1404: Diesem System fehlen Bibliotheken für das portable Wine (z. B. libfreetype.so.6)."
+    if [[ -e /etc/NIXOS ]]; then
+      echo "Unter NixOS bitte das Nix-Paket nutzen (nix run …#anno1404) oder"
+      echo "  nix run nixpkgs#appimage-run -- \"$APPIMAGE\""
+    else
+      echo "Bitte FreeType, X11-, OpenGL- und Sound-Bibliotheken der Distribution installieren."
+    fi
+  } >&2
+  exit 1
+}
+
 run_game() {
   local exe=$1; shift
+  check_host_libs
   ensure_prefix
+  apply_savedir
+  setup_renderer
+  desktop_auto
   "$wine" start /wait /d "$gamedir_win" "$gamedir_win\\$exe" "$@"
 }
 
@@ -90,6 +340,19 @@ Aufruf: anno1404 [BEFEHL] [ARGUMENTE…]
   (ohne)              ANNO 1404 – Venedig starten (Hauptspiel der Königsedition)
   original            ANNO 1404 ohne Venedig-Addon starten (Anno4.exe)
   winecfg             Wine-Einstellungen für das Prefix öffnen
+  renderer [auto|dxvk|wined3d]
+                      Direct3D-Renderer anzeigen bzw. dauerhaft festlegen.
+                      dxvk = Vulkan (schnell auf AMD/NVIDIA/neueren Intel-GPUs),
+                      wined3d = OpenGL (ältere GPUs). Standard: auto.
+                      Einmalig überstimmen: ANNO1404_DXVK=1 bzw. =0
+  savedir [ORDNER|default]
+                      Ordner für Spielstände anzeigen bzw. festlegen. Das Spiel
+                      legt darin "ANNO 1404 Venedig/Savegames" (und Screenshots)
+                      an; vorhandene Spielstände werden mitverschoben.
+                      Einmalig überstimmen: ANNO1404_SAVEDIR=ORDNER
+  desktop [install|remove|off]
+                      Startmenü-Eintrag anlegen bzw. entfernen. Das AppImage legt
+                      ihn beim Start selbst an; "off" schaltet das ab.
   backup-activation DATEI.tar.gz
                       Aktivierungsdaten (ProgramData\\Solidshield) sichern.
                       ACHTUNG: enthält die Seriennummer, privat aufbewahren!
@@ -122,8 +385,47 @@ case $cmd in
     tar -C "$prefix/drive_c/ProgramData" -xzf "$1"
     echo "Aktivierung wiederhergestellt."
     ;;
+  renderer)
+    if [[ $# -eq 0 ]]; then
+      choose_renderer; echo "$renderer ($renderer_why)"
+    else
+      case $1 in auto|dxvk|wined3d) ;; *) usage >&2; exit 2 ;; esac
+      if [[ $1 == auto ]]; then conf_set renderer; else conf_set renderer "$1"; fi
+      ANNO1404_DXVK=; choose_renderer; echo "gespeichert: $1 → $renderer ($renderer_why)"
+    fi
+    ;;
+  savedir)
+    if [[ $# -eq 0 ]]; then
+      echo "Spielstände: $(docs_dir)/ANNO 1404 Venedig/Savegames"
+      [[ -n ${ANNO1404_SAVEDIR:-} || -n $(conf_get savedir) ]] || echo "(Standard; ändern mit: anno1404 savedir ORDNER)"
+    else
+      [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+      ensure_prefix
+      old=$(docs_dir)
+      if [[ $1 == default ]]; then
+        conf_set savedir
+      else
+        new=$(readlink -m "$(expand_home "$1")")
+        [[ $new == "$prefix"* ]] && { echo "anno1404: bitte einen Ordner außerhalb des Prefix wählen." >&2; exit 2; }
+        conf_set savedir "$new"
+      fi
+      ANNO1404_SAVEDIR=; apply_savedir
+      new=$(docs_dir); mkdir -p "$new"
+      move_gamedocs "$old" "$new"
+      echo "Spielstände ab jetzt in: $new/ANNO 1404 Venedig/Savegames"
+    fi
+    ;;
+  desktop)
+    case ${1:-install} in
+      install) conf_set desktop; desktop_install ;;
+      remove)  desktop_remove ;;
+      off)     conf_set desktop off; desktop_remove ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    ;;
   info)
-    printf 'Daten:  %s\nWine:   %s (%s)\nPrefix: %s\n' "$data" "$wine" "$("$wine" --version 2>/dev/null || echo ?)" "$prefix"
+    choose_renderer
+    printf 'Daten:    %s\nWine:     %s (%s)\nPrefix:   %s\nRenderer: %s (%s)\nSpielstände: %s\nKonfig:   %s\n' "$data" "$wine" "$("$wine" --version 2>/dev/null || echo ?)" "$prefix" "$renderer" "$renderer_why" "$(docs_dir)/ANNO 1404 Venedig/Savegames" "$conffile"
     ;;
   help|-h|--help) usage ;;
   *) echo "anno1404: unbekannter Befehl: $cmd" >&2; usage >&2; exit 2 ;;
