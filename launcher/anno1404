@@ -30,7 +30,7 @@ fi
 wine=$winebin/wine
 wineserver=$winebin/wineserver
 
-prefix=${ANNO1404_PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404/prefix}
+prefix=$(readlink -m "${ANNO1404_PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/anno1404/prefix}") # Wine braucht einen absoluten Pfad
 marker=$prefix/.anno1404-ready
 gamedir_win='C:\Program Files (x86)\Ubisoft\Related Designs\ANNO 1404 - Königsedition'
 gamedir=$prefix/drive_c/Program\ Files\ \(x86\)/Ubisoft/Related\ Designs/ANNO\ 1404\ -\ Königsedition

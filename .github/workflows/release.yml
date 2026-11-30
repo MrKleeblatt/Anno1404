@@ -1,0 +1,50 @@
+# Erstellt beim Pushen eines Tags (z. B. v1.3) ein GitHub-Release mit dem
+# Flake als Archiv.
+#
+# Das .deb und das AppImage werden hier bewusst NICHT gebaut oder angehängt:
+# Sie enthalten die proprietären Spieldaten, die nur lokal im Nix-Store liegen
+# (requireFile) und nicht veröffentlicht werden dürfen. Außerdem sind beide
+# Pakete größer als die 2-GiB-Grenze für Release-Dateien.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      # Prüft, dass der Flake auswertbar ist und die heruntergeladenen
+      # Bestandteile (portables Wine, DXVK) zu ihren Hashes passen.
+      - name: Flake prüfen
+        run: |
+          nix flake metadata
+          nix build --no-link .#portableWine .#dxvk
+
+      - name: Flake-Archiv erstellen
+        run: |
+          git archive --format=tar.gz --prefix="Anno1404-${GITHUB_REF_NAME}/" \
+            -o "Anno1404-${GITHUB_REF_NAME}-flake.tar.gz" "$GITHUB_REF_NAME"
+
+      - name: Release erstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Enthält nur den Flake (Starter, Paketbeschreibungen). Spieldaten sind
+          nicht enthalten. AppImage, .deb und Nix-Paket werden lokal aus der
+          eigenen DVD gebaut, siehe README.
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            "Anno1404-${GITHUB_REF_NAME}-flake.tar.gz"

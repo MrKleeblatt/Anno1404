@@ -2,6 +2,6 @@
 /iso/
 /build/
 /result*
-*.AppImage
+*.[Aa][Pp][Pp][Ii][Mm][Aa][Gg][Ee]
 *.deb
 *.tar.gz
